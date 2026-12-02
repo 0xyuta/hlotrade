@@ -68,7 +68,9 @@ export function TopBar({ tab, onTab }: { tab: Tab; onTab(t: Tab): void }) {
           ))}
         </nav>
       )}
-      {cfg.cluster !== "mainnet-beta" && <span className="net-pill">{cfg.cluster}</span>}
+      {cfg.cluster !== "mainnet-beta" && (
+        <span className="net-pill">{cfg.cluster === "devnet" ? "Devnet" : cfg.cluster}</span>
+      )}
       <div className="topbar-actions">
         <button className="btn small primary with-icon" onClick={() => requestBuyHlo()}>
           <HaloLogo size={16} />

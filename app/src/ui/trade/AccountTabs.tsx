@@ -1,8 +1,11 @@
 import { useState } from "react";
+import { useConfig } from "../../config/context";
 import { useAccount } from "../../phoenix/AccountProvider";
 import { DEFAULT_SLIPPAGE_PCT } from "../../phoenix/categories";
+import { placeDevnetFillOrder } from "../../phoenix/devnetTrade";
 import { usePhoenix } from "../../phoenix/PhoenixProvider";
 import { cancelPhoenixOrder, placeFlightMarketOrder } from "../../phoenix/trade";
+import { solscanUrl } from "../../solana/hloProgram";
 import { useSession } from "../../wallet/session";
 import { friendlySolanaError } from "../../wallet/tx";
 import { fmtPx, fmtUsd, signedUsd } from "../format";
@@ -10,6 +13,7 @@ import { fmtPx, fmtUsd, signedUsd } from "../format";
 type TabId = "positions" | "orders" | "history";
 
 export function AccountTabs() {
+  const cfg = useConfig();
   const { session, sendIxs } = useSession();
   const { client, price } = usePhoenix();
   const account = useAccount();
@@ -25,16 +29,45 @@ export function AccountTabs() {
     setMsg(null);
     try {
       const ref = price(symbol) ?? 0;
-      const sig = await placeFlightMarketOrder({
-        client,
-        sendIxs,
-        authority: session.address,
-        symbol,
-        isLong: size < 0,
-        baseUnits: String(Math.abs(size)),
-        slippagePct: DEFAULT_SLIPPAGE_PCT,
-        refPrice: ref,
-      });
+      const absSize = Math.abs(size);
+      const isLong = size < 0;
+      let sig: string;
+      if (cfg.cluster === "mainnet-beta") {
+        sig = await placeFlightMarketOrder({
+          client,
+          sendIxs,
+          authority: session.address,
+          symbol,
+          isLong,
+          baseUnits: String(absSize),
+          slippagePct: DEFAULT_SLIPPAGE_PCT,
+          refPrice: ref,
+        });
+      } else {
+        const res = await placeDevnetFillOrder({
+          sendIxs,
+          authority: session.address,
+          builder: cfg.builder,
+          usdcMint: cfg.usdcMint,
+          builderFeeBps: cfg.builderFeeBps,
+          symbol,
+          orderKind: "market",
+          isLong,
+          priceUsd: ref,
+          baseUnits: String(absSize),
+          notionalUsd: absSize * ref,
+        });
+        sig = res.signature;
+        account.recordDevnetFill({
+          symbol,
+          isLong,
+          size: absSize,
+          price: ref,
+          feeUsd: Number(res.feeMicroUsdc) / 1e6,
+          marginUsd: 0,
+          signature: sig,
+        });
+      }
       setMsg({ ok: true, text: `Closed ${symbol} position.`, sig });
     } catch (e) {
       setMsg({ ok: false, text: friendlySolanaError(e) });
@@ -84,7 +117,7 @@ export function AccountTabs() {
       {msg && (
         <p className={msg.ok ? "note small" : "error small"}>
           {msg.text}{" "}
-          {msg.sig && <a href={`https://solscan.io/tx/${msg.sig}`} target="_blank" rel="noreferrer">Solscan ↗</a>}
+          {msg.sig && <a href={solscanUrl(cfg.cluster, "tx", msg.sig)} target="_blank" rel="noreferrer">Solscan ↗</a>}
         </p>
       )}
 
@@ -198,7 +231,7 @@ export function AccountTabs() {
                     <td className={`num ${f.realizedPnl >= 0 ? "up" : "down"}`} data-label="PnL">{f.realizedPnl ? signedUsd(f.realizedPnl) : "—"}</td>
                     <td className="small" data-label="Tx">
                       {f.signature ? (
-                        <a href={`https://solscan.io/tx/${f.signature}`} target="_blank" rel="noreferrer">Solscan ↗</a>
+                        <a href={solscanUrl(cfg.cluster, "tx", f.signature)} target="_blank" rel="noreferrer">Solscan ↗</a>
                       ) : "—"}
                     </td>
                   </tr>

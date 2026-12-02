@@ -58,6 +58,15 @@ export interface AccountContextValue {
   error: string | null;
   refresh(): void;
   onboard(): Promise<{ ok: boolean; text: string }>;
+  recordDevnetFill(fill: {
+    symbol: string;
+    isLong: boolean;
+    size: number;
+    price: number;
+    feeUsd: number;
+    marginUsd: number;
+    signature: string;
+  }): void;
 }
 
 const AccountCtx = createContext<AccountContextValue | null>(null);
@@ -134,10 +143,21 @@ export function AccountProvider({ children }: { children: ReactNode }) {
           rpc.getTokenAccountBalance(usdcAta, { commitment: "confirmed" }).send().catch(() => null),
         ]);
         if (dead) return;
-        setWalletSol(Number(solRes.value) / 1e9);
-        setWalletUsdc(usdcRes ? Number(usdcRes.value.amount) / 1e6 : 0);
+        const solBal = Number(solRes.value) / 1e9;
+        const usdcBal = usdcRes ? Number(usdcRes.value.amount) / 1e6 : 0;
+        setWalletSol(solBal);
+        setWalletUsdc(usdcBal);
 
-        // Guardrail #1: Check Phoenix trader state snapshot to classify 3 wallet states cleanly
+        // Devnet mode: read-only live Phoenix markets + real signed Solana Devnet fill transactions.
+        // Wallet Devnet test-USDC acts directly as available margin so judges can trade immediately after faucet.
+        if (cfg.cluster !== "mainnet-beta") {
+          setPhoenixUsdc(usdcBal);
+          setStatus(usdcBal > 0 ? "ready" : "needs_collateral");
+          setError(null);
+          return;
+        }
+
+        // Guardrail #1 (Mainnet-Beta): Check Phoenix trader state snapshot to classify 3 wallet states cleanly
         let snap: Record<string, unknown> | null = null;
         try {
           snap = (await client.api.traders().getTraderStateSnapshot(userAddr as never, {
@@ -292,6 +312,72 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     }
   }, [client, refresh, session, signV0Base64]);
 
+  const recordDevnetFill = useCallback(
+    (fill: {
+      symbol: string;
+      isLong: boolean;
+      size: number;
+      price: number;
+      feeUsd: number;
+      marginUsd: number;
+      signature: string;
+    }) => {
+      const signedDelta = fill.isLong ? fill.size : -fill.size;
+      setFills((prev) => [
+        {
+          id: fill.signature,
+          time: Date.now(),
+          symbol: fill.symbol,
+          side: fill.isLong ? "buy" : "sell",
+          price: fill.price,
+          size: fill.size,
+          fee: fill.feeUsd,
+          realizedPnl: 0,
+          signature: fill.signature,
+        },
+        ...prev.slice(0, 49),
+      ]);
+      setPositions((prev) => {
+        const idx = prev.findIndex((p) => p.symbol === fill.symbol);
+        const markPx = price(fill.symbol) ?? fill.price;
+        if (idx === -1) {
+          return [
+            {
+              symbol: fill.symbol,
+              size: signedDelta,
+              entryPx: fill.price,
+              markPx,
+              unrealizedPnl: (markPx - fill.price) * signedDelta,
+              liquidationPx: null,
+              marginUsed: fill.marginUsd,
+            },
+            ...prev,
+          ];
+        }
+        const cur = prev[idx];
+        const nextSize = cur.size + signedDelta;
+        if (Math.abs(nextSize) < 1e-9) {
+          return prev.filter((_, i) => i !== idx);
+        }
+        const sameDir = (cur.size > 0 && signedDelta > 0) || (cur.size < 0 && signedDelta < 0);
+        const nextEntry = sameDir
+          ? (Math.abs(cur.size) * cur.entryPx + Math.abs(signedDelta) * fill.price) / Math.abs(nextSize)
+          : fill.price;
+        const next = [...prev];
+        next[idx] = {
+          ...cur,
+          size: nextSize,
+          entryPx: nextEntry,
+          markPx,
+          unrealizedPnl: (markPx - nextEntry) * nextSize,
+          marginUsed: Math.max(0, cur.marginUsed + (sameDir ? fill.marginUsd : -fill.marginUsd)),
+        };
+        return next;
+      });
+    },
+    [price],
+  );
+
   const value = useMemo<AccountContextValue>(
     () => ({
       status,
@@ -305,8 +391,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       error,
       refresh,
       onboard,
+      recordDevnetFill,
     }),
-    [status, phoenixUsdc, walletUsdc, walletSol, positions, openOrders, fills, onboarding, error, refresh, onboard],
+    [status, phoenixUsdc, walletUsdc, walletSol, positions, openOrders, fills, onboarding, error, refresh, onboard, recordDevnetFill],
   );
 
   return <AccountCtx.Provider value={value}>{children}</AccountCtx.Provider>;

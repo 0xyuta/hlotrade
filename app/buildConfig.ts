@@ -4,6 +4,7 @@ import { validateConfig, type AppConfig, type Flavour } from "./src/config/valid
 
 export const CONFIG_FILES: Record<Flavour, string> = {
   solana: "src/config/mainnet.json",
+  devnet: "src/config/devnet.json",
   dev: "src/config/dev.json",
 };
 

@@ -1,8 +1,9 @@
 export type SolanaCluster = "mainnet-beta" | "devnet" | "localnet";
 export type Network = "mainnet" | "testnet";
-export type Flavour = "solana" | "dev";
+export type Flavour = "solana" | "devnet" | "dev";
 
 export interface RaydiumPoolAppConfig {
+  programId?: string;
   poolState: string;
   ammConfig: string;
   token0Vault: string;
@@ -82,8 +83,8 @@ export function validateConfig(raw: unknown): ValidateResult {
   if (!isHttpUrl(obj.solanaRpc)) return { kind: "invalid", reason: "solanaRpc must be an http(s) URL" };
   if (!isHttpUrl(obj.phoenixApi)) return { kind: "invalid", reason: "phoenixApi must be an http(s) URL" };
   if (!isWsUrl(obj.phoenixWs)) return { kind: "invalid", reason: "phoenixWs must be a ws(s) URL" };
-  if (!isHttpUrl(obj.rewardsBase) || !obj.rewardsBase.endsWith("/")) {
-    return { kind: "invalid", reason: "rewardsBase must be an http(s) URL ending in /" };
+  if (!isHttpUrlOrPath(obj.rewardsBase) || !obj.rewardsBase.endsWith("/")) {
+    return { kind: "invalid", reason: "rewardsBase must be an http(s) URL or /path ending in /" };
   }
   if (!isHttpUrlOrPath(obj.jupiterApi)) return { kind: "invalid", reason: "jupiterApi must be an http(s) URL or /api path" };
   if (!isPubkey(obj.builder)) return { kind: "invalid", reason: "builder must be a valid Solana pubkey" };

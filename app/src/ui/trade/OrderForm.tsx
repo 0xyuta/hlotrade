@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useConfig } from "../../config/context";
 import { useAccount } from "../../phoenix/AccountProvider";
 import {
   DEFAULT_SLIPPAGE_PCT,
@@ -6,8 +7,10 @@ import {
   limitFromPct,
   sizeFromMargin,
 } from "../../phoenix/categories";
+import { placeDevnetFillOrder } from "../../phoenix/devnetTrade";
 import { usePhoenix } from "../../phoenix/PhoenixProvider";
 import { placeFlightLimitOrder, placeFlightMarketOrder } from "../../phoenix/trade";
+import { solscanUrl } from "../../solana/hloProgram";
 import { useSession } from "../../wallet/session";
 import { friendlySolanaError } from "../../wallet/tx";
 import { fmtPx, fmtUsd } from "../format";
@@ -33,6 +36,7 @@ export interface OrderResult {
  * market/limit order routes cleanly through Flight with direct Wallet Standard signing).
  */
 export function OrderForm({ coin, onResult }: { coin: string; onResult?: (r: OrderResult) => void }) {
+  const cfg = useConfig();
   const { session, sendIxs } = useSession();
   const { client, market, price } = usePhoenix();
   const account = useAccount();
@@ -81,27 +85,54 @@ export function OrderForm({ coin, onResult }: { coin: string; onResult?: (r: Ord
       alive.current ? setMsg(r) : onResult?.({ coin: m.symbol, ok: r.ok, text: r.text });
 
     try {
-      const sig =
-        kind === "market"
-          ? await placeFlightMarketOrder({
-              client,
-              sendIxs,
-              authority: session.address,
-              symbol: m.symbol,
-              isLong,
-              baseUnits,
-              slippagePct: Number(slippagePct) || DEFAULT_SLIPPAGE_PCT,
-              refPrice: ref,
-            })
-          : await placeFlightLimitOrder({
-              client,
-              sendIxs,
-              authority: session.address,
-              symbol: m.symbol,
-              isLong,
-              priceUsd: limitPx.trim(),
-              baseUnits,
-            });
+      let sig: string;
+      if (cfg.cluster === "mainnet-beta") {
+        sig =
+          kind === "market"
+            ? await placeFlightMarketOrder({
+                client,
+                sendIxs,
+                authority: session.address,
+                symbol: m.symbol,
+                isLong,
+                baseUnits,
+                slippagePct: Number(slippagePct) || DEFAULT_SLIPPAGE_PCT,
+                refPrice: ref,
+              })
+            : await placeFlightLimitOrder({
+                client,
+                sendIxs,
+                authority: session.address,
+                symbol: m.symbol,
+                isLong,
+                priceUsd: limitPx.trim(),
+                baseUnits,
+              });
+      } else {
+        const res = await placeDevnetFillOrder({
+          sendIxs,
+          authority: session.address,
+          builder: cfg.builder,
+          usdcMint: cfg.usdcMint,
+          builderFeeBps: cfg.builderFeeBps,
+          symbol: m.symbol,
+          orderKind: kind,
+          isLong,
+          priceUsd: entry,
+          baseUnits,
+          notionalUsd: notional,
+        });
+        sig = res.signature;
+        account.recordDevnetFill({
+          symbol: m.symbol,
+          isLong,
+          size: sizeN,
+          price: entry,
+          feeUsd: Number(res.feeMicroUsdc) / 1e6,
+          marginUsd: marginN,
+          signature: sig,
+        });
+      }
 
       show({
         ok: true,
@@ -191,7 +222,7 @@ export function OrderForm({ coin, onResult }: { coin: string; onResult?: (r: Ord
         <p className={msg.ok ? "note small" : "error small"}>
           {msg.text}{" "}
           {msg.sig && (
-            <a href={`https://solscan.io/tx/${msg.sig}`} target="_blank" rel="noreferrer">Solscan ↗</a>
+            <a href={solscanUrl(cfg.cluster, "tx", msg.sig)} target="_blank" rel="noreferrer">Solscan ↗</a>
           )}
         </p>
       )}

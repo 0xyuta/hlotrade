@@ -127,7 +127,7 @@ export async function buildRaydiumCpmmSwapIx(args: {
   const inputVault = address(zeroForOne ? args.pool.token0Vault : args.pool.token1Vault);
   const outputVault = address(zeroForOne ? args.pool.token1Vault : args.pool.token0Vault);
   const outputMint = address(zeroForOne ? args.pool.token1Mint : args.pool.token0Mint);
-  const programId = args.programId ?? RAYDIUM_CPMM_PROGRAM_ID;
+  const programId = args.programId ?? (args.pool.programId ? address(args.pool.programId) : RAYDIUM_CPMM_PROGRAM_ID);
   const authority = await findRaydiumCpmmAuthority(programId);
 
   return {
@@ -171,55 +171,58 @@ export async function quoteSwap(args: {
   const inputDecimals = side === "buy" ? 6 : 9;
   const outputDecimals = side === "buy" ? 9 : 6;
 
-  // 1. Try Jupiter via same-origin Worker proxy (secret stays server-side).
-  try {
-    const q = new URLSearchParams({
-      inputMint,
-      outputMint,
-      amount: amountIn.toString(),
-      slippageBps: String(slippageBps),
-      restrictIntermediateTokens: "true",
-    });
-    const base = config.jupiterApi.replace(/\/$/, "");
-    const res = await fetchFn(`${base}/quote?${q}`, {
-      headers: { accept: "application/json" },
-      signal: AbortSignal.timeout(8_000),
-    });
-    if (res.ok) {
-      const body = (await res.json()) as {
-        outAmount?: string;
-        otherAmountThreshold?: string;
-        priceImpactPct?: string;
-        error?: string;
-      };
-      if (!body.error && body.outAmount && body.otherAmountThreshold) {
-        const expectedOut = BigInt(body.outAmount);
-        const jupMinOut = BigInt(body.otherAmountThreshold);
-        const strictMinOut = applySlippageMinOut(expectedOut, slippageBps);
-        if (jupMinOut >= strictMinOut) {
-          const parsedImpact = body.priceImpactPct !== undefined ? Number(body.priceImpactPct) * 100 : null;
-          return {
-            kind: "quote",
-            quote: {
-              venue: "jupiter",
-              side,
-              inputMint,
-              outputMint,
-              inputDecimals,
-              outputDecimals,
-              amountIn,
-              expectedOut,
-              minOut: jupMinOut,
-              slippageBps,
-              priceImpactPct: Number.isFinite(parsedImpact) ? parsedImpact : null,
-              jupiterQuote: body,
-            },
-          };
+  // 1. On Mainnet-Beta, try Jupiter via same-origin Worker proxy first (secret stays server-side).
+  // On Devnet, route directly to the live Devnet Raydium CPMM pool without waiting on Jupiter Mainnet.
+  if (config.cluster === "mainnet-beta") {
+    try {
+      const q = new URLSearchParams({
+        inputMint,
+        outputMint,
+        amount: amountIn.toString(),
+        slippageBps: String(slippageBps),
+        restrictIntermediateTokens: "true",
+      });
+      const base = config.jupiterApi.replace(/\/$/, "");
+      const res = await fetchFn(`${base}/quote?${q}`, {
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (res.ok) {
+        const body = (await res.json()) as {
+          outAmount?: string;
+          otherAmountThreshold?: string;
+          priceImpactPct?: string;
+          error?: string;
+        };
+        if (!body.error && body.outAmount && body.otherAmountThreshold) {
+          const expectedOut = BigInt(body.outAmount);
+          const jupMinOut = BigInt(body.otherAmountThreshold);
+          const strictMinOut = applySlippageMinOut(expectedOut, slippageBps);
+          if (jupMinOut >= strictMinOut) {
+            const parsedImpact = body.priceImpactPct !== undefined ? Number(body.priceImpactPct) * 100 : null;
+            return {
+              kind: "quote",
+              quote: {
+                venue: "jupiter",
+                side,
+                inputMint,
+                outputMint,
+                inputDecimals,
+                outputDecimals,
+                amountIn,
+                expectedOut,
+                minOut: jupMinOut,
+                slippageBps,
+                priceImpactPct: Number.isFinite(parsedImpact) ? parsedImpact : null,
+                jupiterQuote: body,
+              },
+            };
+          }
         }
       }
+    } catch {
+      // Fall through cleanly to direct Raydium CPMM routing.
     }
-  } catch {
-    // Fall through cleanly to direct Raydium CPMM routing.
   }
 
   // 2. Fallback to direct Raydium CPMM pool reserves.

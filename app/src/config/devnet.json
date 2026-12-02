@@ -1,0 +1,26 @@
+{
+  "cluster": "devnet",
+  "solanaRpc": "https://api.devnet.solana.com",
+  "phoenixApi": "https://perp-api.phoenix.trade",
+  "phoenixWs": "wss://perp-api.phoenix.trade/v1/ws",
+  "builder": "J4neU4GrwodjRAaLkrpct4kmmjCAU29rYG3Dc2prPGdE",
+  "builderFeeBps": 5,
+  "programId": "DWLhbQ761JnKRogV9fuRfJ9uv5tPBWTPp1k1xiH57SZ6",
+  "hloMint": "BAFW1pK9r7nqdTTKTjX9Y8L6wGVvALXwaqX5LPsAHVXK",
+  "usdcMint": "BnqRtDAgphc1FbyKAR2taC1gC12xZ7SJRUNjP5hnyXZf",
+  "rewardsBase": "/rewards/devnet/",
+  "jupiterApi": "/api/jup",
+  "popOdds": 60,
+  "withdrawEnabled": false,
+  "raydiumPool": {
+    "programId": "CPMDWBwJDtYax9qW7AyRuVC19Cc4L4Vcy4n2BHAbHkCW",
+    "poolState": "5KnCqZz4W7qF5oKpgpAYyBdD73LX3iugQ9kF3YRvmy6X",
+    "ammConfig": "9zSzfkYy6awexsHvmggeH36pfVUdDGyCcwmjT3AQPBj6",
+    "token0Vault": "9VakvLPVEquHbv1QGzbd76mDXBAmdLd9XJULtUEfxRbC",
+    "token1Vault": "H8jCwpa4rtefvoMv6bPtEpMo7pzYDB4wdFnipyvYf1Xc",
+    "token0Mint": "BAFW1pK9r7nqdTTKTjX9Y8L6wGVvALXwaqX5LPsAHVXK",
+    "token1Mint": "BnqRtDAgphc1FbyKAR2taC1gC12xZ7SJRUNjP5hnyXZf",
+    "observationState": "BivxFAYTt3DNC9j2CLyusgdfkdgQe7vQMqdZ5SmUSmfs",
+    "tradeFeeRate": 2500
+  }
+}

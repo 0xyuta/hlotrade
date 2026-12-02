@@ -14,7 +14,11 @@
   "env": {
     "solana": {
       "name": "hlo-solana",
-      "vars": { "HLO_NETWORK": "solana" },
+      "vars": {
+        "HLO_NETWORK": "devnet",
+        "DEVNET_USDC_MINT": "BnqRtDAgphc1FbyKAR2taC1gC12xZ7SJRUNjP5hnyXZf",
+        "DEVNET_RPC_URL": "https://solana-devnet.api.onfinality.io/public"
+      },
       "r2_buckets": [{ "binding": "REGISTRY", "bucket_name": "hlo-solana" }],
       "routes": [{ "pattern": "sol.hlotrade.xyz", "custom_domain": true }],
       "workers_dev": false,

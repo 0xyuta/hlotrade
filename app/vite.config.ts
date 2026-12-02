@@ -11,6 +11,7 @@ const APP_DIR = fileURLToPath(new URL(".", import.meta.url));
 
 function flavourOf(mode: string, command: "serve" | "build"): Flavour {
   if (mode === "solana") return "solana";
+  if (mode === "devnet") return "devnet";
   return command === "serve" ? "dev" : "solana";
 }
 

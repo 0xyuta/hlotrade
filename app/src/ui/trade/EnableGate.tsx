@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useConfig } from "../../config/context";
 import { useAccount } from "../../phoenix/AccountProvider";
 import { useSession } from "../../wallet/session";
 import { requestTransfer } from "../TopBar";
@@ -11,6 +12,7 @@ import { requestTransfer } from "../TopBar";
  * (d) ready -> handled by OrderForm's trade submit button
  */
 export function EnableGate() {
+  const cfg = useConfig();
   const { session } = useSession();
   const account = useAccount();
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
@@ -45,13 +47,16 @@ export function EnableGate() {
   }
 
   if (account.status === "needs_collateral") {
+    const isDevnet = cfg.cluster === "devnet";
     return (
       <>
         <button className="btn primary wide" onClick={() => requestTransfer("deposit")}>
-          Deposit USDC to trade
+          {isDevnet ? "Get Devnet USDC to trade" : "Deposit USDC to trade"}
         </button>
         <p className="muted small" style={{ marginTop: 6 }}>
-          Your trading account is active. Deposit Solana USDC to open positions and accrue HLO rewards.
+          {isDevnet
+            ? "Claim 1,000 free Devnet test-USDC in one click to place live signed Devnet trades and accrue HLO rewards."
+            : "Your trading account is active. Deposit Solana USDC to open positions and accrue HLO rewards."}
         </p>
       </>
     );

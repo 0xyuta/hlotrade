@@ -10,9 +10,11 @@
     "dev": "vite",
     "build": "vite build",
     "build:solana": "vite build --mode solana",
+    "build:devnet": "vite build --mode devnet",
     "preview": "vite preview",
-    "dev:worker": "vite build --mode solana && wrangler dev --env solana",
+    "dev:worker": "vite build --mode devnet && wrangler dev --env solana",
     "deploy:solana": "vite build --mode solana && wrangler deploy --env solana",
+    "deploy:devnet": "vite build --mode devnet && wrangler deploy --env solana",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },

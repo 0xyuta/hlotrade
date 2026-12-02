@@ -13,7 +13,10 @@ import {
 } from "@solana/kit";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import devnetJson from "../src/config/devnet.json" with { type: "json" };
 import mainnetJson from "../src/config/mainnet.json" with { type: "json" };
+import { buildDevnetFillIxs, SPL_MEMO_PROGRAM_ID } from "../src/phoenix/devnetTrade";
+import { handleDevnetFaucet } from "../worker/faucet";
 import { ConfigProvider } from "../src/config/context";
 import { validateConfig, type AppConfig, type RaydiumPoolAppConfig } from "../src/config/validate";
 import { userBucket, verifyUserProof } from "../src/rewards/files";
@@ -352,5 +355,51 @@ describe("Day 5 screens & Explore grouping", () => {
     expect(screen.getByText(/HLO Tokenomics \(Solana\)/i)).toBeTruthy();
     expect(screen.getByText(/Mine with your own Solana bot/i)).toBeTruthy();
     expect(screen.getByText(/Download sample bot/i)).toBeTruthy();
+  });
+
+  it("validates devnet.json, builds Devnet SPL fee + memo fill txs, and guards /api/faucet", async () => {
+    const dv = validateConfig(devnetJson);
+    expect(dv.kind).toBe("ok");
+    if (dv.kind === "ok") {
+      expect(dv.config.cluster).toBe("devnet");
+      expect(dv.config.popOdds).toBe(60);
+      expect(dv.config.raydiumPool?.programId).toBe("CPMDWBwJDtYax9qW7AyRuVC19Cc4L4Vcy4n2BHAbHkCW");
+      const built = await buildDevnetFillIxs({
+        authority: DEMO_USER,
+        builder: dv.config.builder,
+        usdcMint: dv.config.usdcMint,
+        builderFeeBps: dv.config.builderFeeBps,
+        symbol: "SOL",
+        orderKind: "market",
+        isLong: true,
+        priceUsd: 200,
+        baseUnits: "1",
+        notionalUsd: 200,
+      });
+      expect(built.instructions).toHaveLength(3);
+      expect(built.feeMicroUsdc).toBe(100_000n); // 5 bps of $200 = $0.10
+      expect(built.instructions[2].programAddress).toBe(SPL_MEMO_PROGRAM_ID);
+    }
+
+    // Faucet must refuse non-devnet and invalid wallets
+    const prodRes = await handleDevnetFaucet(
+      new Request("https://sol.hlotrade.xyz/api/faucet", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ wallet: DEMO_USER }),
+      }),
+      { HLO_NETWORK: "solana" },
+    );
+    expect(prodRes.status).toBe(404);
+
+    const badWalletRes = await handleDevnetFaucet(
+      new Request("https://sol.hlotrade.xyz/api/faucet", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ wallet: "not-a-wallet" }),
+      }),
+      { HLO_NETWORK: "devnet", DEVNET_FAUCET_KEY: "[]", DEVNET_USDC_MINT: devnetJson.usdcMint },
+    );
+    expect(badWalletRes.status).toBe(400);
   });
 });
