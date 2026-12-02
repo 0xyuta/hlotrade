@@ -1,25 +1,22 @@
 {
   "name": "@hlo/ops",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "poster": "tsx src/main.ts poster",
-    "verifier": "tsx src/main.ts verifier",
-    "forwarder": "tsx src/main.ts forwarder",
-    "keeper": "tsx src/main.ts keeper",
-    "recovery": "tsx src/main.ts recovery",
-    "e2e": "tsx src/e2e.ts",
-    "scale-check": "tsx src/scale-check.ts"
+    "worker": "tsx src/main.ts",
+    "sweep": "tsx src/main.ts --once --sweep-now",
+    "dry-run": "tsx src/main.ts --once --sweep-now --dry-run"
   },
   "dependencies": {
-    "@ellipsis-labs/rise": "^0.11.1",
+    "@ellipsis-labs/rise": "0.11.1",
     "@hlo/calc": "file:../calc",
-    "@solana/kit": "^8.5.0",
-    "aws4fetch": "1.0.20",
-    "viem": "^2.21.0"
+    "@noble/hashes": "^2.0.1",
+    "@scure/base": "^2.0.0",
+    "@solana/kit": "8.5.0",
+    "aws4fetch": "1.0.20"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

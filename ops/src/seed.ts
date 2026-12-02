@@ -1,61 +1,172 @@
-import type { Seed } from "@hlo/calc";
-import type { Hex } from "viem";
+import { blockhashToHex, MINUTE, type Seed } from "@hlo/calc";
 
-/** The one viem PublicClient method seedBlocks uses (ops/src/chain.ts `PublicClient` fits it; a fake in tests). */
-export interface BlockSource {
-  getBlock(args: { blockNumber: bigint }): Promise<{ number: bigint | null; hash: Hex | null; timestamp: bigint }>;
+export interface BlockMeta {
+  slot: bigint;
+  blockTime: number | null;
+  blockhash: string;
+}
+
+export interface SeedRpc {
+  getSlot(): Promise<bigint>;
+  getBlockMeta(slot: bigint): Promise<BlockMeta | null>;
+  getBlocksWithLimit(startSlot: bigint, limit: number): Promise<bigint[]>;
 }
 
 /**
- * No block in [lo, hi] is at or after a minute's end (or lo > hi). For the verifier this is a finding about the
- * checkpoint (its refBlock is before the end of its minute), not an RPC failure.
+ * Adapts a `@solana/kit` RPC client to `SeedRpc` using `transactionDetails: "none"` and
+ * `rewards: false` to minimize RPC credit usage (Guardrail #3).
  */
-export class SeedRangeError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "SeedRangeError";
+export function makeSolanaSeedRpc(rpc: {
+  getSlot(opts?: { commitment?: "confirmed" | "finalized" }): { send(): Promise<bigint> };
+  getBlock(
+    slot: bigint,
+    opts: {
+      transactionDetails: "none";
+      rewards: false;
+      maxSupportedTransactionVersion: 0;
+      commitment: "confirmed";
+    },
+  ): { send(): Promise<{ blockTime: bigint | number | null; blockhash: string } | null> };
+  getBlocksWithLimit(
+    startSlot: bigint,
+    limit: number,
+    opts?: { commitment?: "confirmed" },
+  ): { send(): Promise<readonly bigint[]> };
+}): SeedRpc {
+  return {
+    getSlot: () => rpc.getSlot({ commitment: "confirmed" }).send(),
+    async getBlockMeta(slot: bigint): Promise<BlockMeta | null> {
+      try {
+        const b = await rpc
+          .getBlock(slot, {
+            transactionDetails: "none",
+            rewards: false,
+            maxSupportedTransactionVersion: 0,
+            commitment: "confirmed",
+          })
+          .send();
+        if (!b) return null;
+        return {
+          slot,
+          blockTime: b.blockTime === null ? null : Number(b.blockTime),
+          blockhash: b.blockhash,
+        };
+      } catch (e: unknown) {
+        // Skipped slot (-32007) or unavailable slot (-32009) -> return null cleanly
+        const code = (e as { context?: { __code?: number }; code?: number })?.context?.__code ?? (e as { code?: number })?.code;
+        if (code === -32007 || code === -32009 || /skipped|missing/i.test(String(e))) {
+          return null;
+        }
+        throw e;
+      }
+    },
+    async getBlocksWithLimit(startSlot: bigint, limit: number): Promise<bigint[]> {
+      const list = await rpc.getBlocksWithLimit(startSlot, limit, { commitment: "confirmed" }).send();
+      return [...list];
+    },
+  };
+}
+
+/** Finds the first produced block at or after `slot`, skipping empty/skipped slots cleanly. */
+async function nextProducedBlock(rpc: SeedRpc, startSlot: bigint, maxSlot: bigint): Promise<BlockMeta | null> {
+  if (startSlot > maxSlot) return null;
+  const direct = await rpc.getBlockMeta(startSlot);
+  if (direct && direct.blockTime !== null) return direct;
+
+  const produced = await rpc.getBlocksWithLimit(startSlot, 10);
+  for (const s of produced) {
+    if (s > maxSlot) return null;
+    const b = await rpc.getBlockMeta(s);
+    if (b && b.blockTime !== null) return b;
   }
+  return null;
 }
 
 /**
- * Spec 2026-10-30 §2 rule 2: B(m) is the lowest block whose timestamp is at or after the end of minute m
- * (launchTime + 60(m+1)). Block timestamps never decrease, so a binary search between `lo` (at or below B(fromMinute):
- * the previous checkpoint's last seed block, or the deploy block) and `hi` (the checkpoint's refBlock) finds it; each
- * minute's search starts at the previous minute's answer. Blocks are read by number only (never "latest"), each at most
- * once per call: about log2(hi − lo) reads per minute.
+ * Finds the first produced Solana block at or after `targetTime` via binary search in `[lo, hi]`,
+ * cleanly handling skipped slots without wasting RPC credits.
  */
-export async function seedBlocks(client: BlockSource, launchTime: number, fromMinute: number, throughMinute: number, lo: bigint, hi: bigint): Promise<Seed[]> {
-  if (fromMinute > throughMinute) return [];
-  if (lo > hi) throw new SeedRangeError(`the seed search from block ${lo} to ${hi} is empty`);
-  const seen = new Map<bigint, { timestamp: bigint; hash: Hex }>();
-  const at = async (n: bigint) => {
-    let b = seen.get(n);
-    if (!b) {
-      const got = await client.getBlock({ blockNumber: n });
-      if (got.number !== n || got.hash === null) throw new Error(`the RPC answered block ${got.number} (hash ${got.hash}) when asked for block ${n}`);
-      b = { timestamp: got.timestamp, hash: got.hash };
-      seen.set(n, b);
+async function firstBlockAtOrAfter(
+  rpc: SeedRpc,
+  loSlot: bigint,
+  hiSlot: bigint,
+  targetTime: number,
+  cache: Map<bigint, BlockMeta>,
+): Promise<BlockMeta> {
+  const getAtOrAfter = async (s: bigint): Promise<BlockMeta | null> => {
+    const cached = cache.get(s);
+    if (cached) return cached;
+    const b = await nextProducedBlock(rpc, s, hiSlot);
+    if (b) {
+      cache.set(b.slot, b);
+      cache.set(s, b);
     }
     return b;
   };
-  const endOf = (m: number) => BigInt(launchTime + 60 * (m + 1));
-  const top = await at(hi);
-  if (top.timestamp < endOf(throughMinute)) {
-    throw new SeedRangeError(`block ${hi} (time ${top.timestamp}) is before the end of minute ${throughMinute} (${endOf(throughMinute)})`);
+
+  let lo = loSlot;
+  let hi = hiSlot;
+  let best: BlockMeta | null = null;
+
+  const hiBlock = await getAtOrAfter(hi);
+  if (!hiBlock || (hiBlock.blockTime ?? 0) < targetTime) {
+    throw new Error(`refSlot ${hiSlot} blockTime ${hiBlock?.blockTime ?? "null"} is before target ${targetTime}`);
   }
-  const out: Seed[] = [];
-  let from = lo;
-  for (let m = fromMinute; m <= throughMinute; m++) {
-    const end = endOf(m);
-    let a = from;
-    let b = hi; // timestamp(b) >= end holds throughout
-    while (a < b) {
-      const mid = a + (b - a) / 2n;
-      if ((await at(mid)).timestamp >= end) b = mid;
-      else a = mid + 1n;
+  best = hiBlock;
+
+  const loBlock = await getAtOrAfter(lo);
+  if (loBlock && (loBlock.blockTime ?? 0) >= targetTime) {
+    return loBlock;
+  }
+
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1n;
+    const midBlock = await getAtOrAfter(mid);
+    if (!midBlock) {
+      hi = mid - 1n;
+      continue;
     }
-    out.push({ minute: m, block: a, hash: (await at(a)).hash });
-    from = a;
+    if ((midBlock.blockTime ?? 0) >= targetTime) {
+      best = midBlock;
+      if (mid === 0n) break;
+      hi = mid - 1n;
+    } else {
+      lo = midBlock.slot + 1n;
+    }
   }
-  return out;
+
+  if (!best) throw new Error(`no Solana seed block found for target ${targetTime} in [${loSlot}, ${hiSlot}]`);
+  return best;
+}
+
+/**
+ * Resolves deterministic minute seed blockhashes for minutes `[fromMinute..throughMinute]`.
+ * Each minute's seed is the first produced Solana block with `blockTime >= launchTime + (m + 1) * 60`.
+ */
+export async function fetchMinuteSeeds(
+  rpc: SeedRpc,
+  args: {
+    launchTime: number;
+    fromMinute: number;
+    throughMinute: number;
+    startSlot: bigint;
+    refSlot: bigint;
+  },
+): Promise<Seed[]> {
+  const cache = new Map<bigint, BlockMeta>();
+  const seeds: Seed[] = [];
+  let cursorSlot = args.startSlot;
+
+  for (let m = args.fromMinute; m <= args.throughMinute; m++) {
+    const targetTime = args.launchTime + (m + 1) * MINUTE;
+    const block = await firstBlockAtOrAfter(rpc, cursorSlot, args.refSlot, targetTime, cache);
+    seeds.push({
+      minute: m,
+      block: block.slot,
+      hash: blockhashToHex(block.blockhash),
+    });
+    cursorSlot = block.slot;
+  }
+
+  return seeds;
 }

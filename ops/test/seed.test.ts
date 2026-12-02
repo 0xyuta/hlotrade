@@ -1,80 +1,81 @@
-import { pad, toHex, type Hex } from "viem";
-import { describe, expect, it } from "vitest";
-import type { PublicClient } from "../src/chain.js";
-import { seedBlocks, SeedRangeError, type BlockSource } from "../src/seed.js";
+import { encodePubkey } from "@hlo/calc";
+import { describe, expect, it, vi } from "vitest";
+import { fetchMinuteSeeds, makeSolanaSeedRpc, type BlockMeta, type SeedRpc } from "../src/seed.js";
 
-// Compile-time check (npm run typecheck -w ops): the real viem client fits BlockSource.
-const real: BlockSource = null as unknown as PublicClient;
-void real;
-
-const hashOf = (n: bigint): Hex => pad(toHex(n + 1000n), { size: 32 });
-
-/** A chain whose block n has timestamp times[n]. It refuses anything but a read by number, and records every read. */
-function chain(times: number[], o: { lie?: boolean } = {}) {
-  const reads: bigint[] = [];
-  const client: BlockSource = {
-    async getBlock(args) {
-      if (typeof args?.blockNumber !== "bigint") throw new Error("read by number only");
-      const n = args.blockNumber;
-      reads.push(n);
-      if (n < 0n || n >= BigInt(times.length)) throw new Error(`no block ${n}`);
-      return { number: o.lie ? n + 1n : n, hash: hashOf(n), timestamp: BigInt(times[Number(n)]) };
-    },
-  };
-  return { client, reads };
+function fakeHash(n: number): string {
+  const b = new Uint8Array(32);
+  b[31] = n & 0xff;
+  b[30] = (n >>> 8) & 0xff;
+  return encodePubkey(b);
 }
 
-const L = 1000; // minute m ends at 1060 + 60m
-//   block:      0     1     2     3     4     5     6     7     8     9    10
-const TIMES = [990, 1000, 1030, 1059, 1060, 1061, 1119, 1125, 1300, 1300, 1301];
+describe("Solana minute seed blockhash fetcher (Guardrail #3)", () => {
+  it("always requests transactionDetails='none' and rewards=false and handles skipped slots cleanly", async () => {
+    const getBlock = vi.fn((slot: bigint, opts: unknown) => ({
+      async send() {
+        expect(opts).toEqual({
+          transactionDetails: "none",
+          rewards: false,
+          maxSupportedTransactionVersion: 0,
+          commitment: "confirmed",
+        });
+        if (slot === 101n) {
+          const err = new Error("Slot 101 was skipped");
+          (err as { code?: number }).code = -32007;
+          throw err;
+        }
+        return { blockTime: 1_700_000_000 + Number(slot - 100n) * 10, blockhash: fakeHash(Number(slot)) };
+      },
+    }));
 
-describe("seedBlocks", () => {
-  it("finds the first block at or after each minute's end, with its hash", async () => {
-    const { client } = chain(TIMES);
-    expect(await seedBlocks(client, L, 0, 1, 0n, 10n)).toEqual([
-      { minute: 0, block: 4n, hash: hashOf(4n) }, // 1059 < 1060 ≤ 1060
-      { minute: 1, block: 7n, hash: hashOf(7n) }, // a gap: 1119 < 1120 ≤ 1125
-    ]);
+    const rpc = makeSolanaSeedRpc({
+      getSlot: () => ({ send: async () => 120n }),
+      getBlock: getBlock as never,
+      getBlocksWithLimit: (start: bigint) => ({
+        send: async () => [start + 1n, start + 2n],
+      }),
+    });
+
+    expect(await rpc.getBlockMeta(101n)).toBeNull();
+    const ok = await rpc.getBlockMeta(102n);
+    expect(ok?.blockTime).toBe(1_700_000_020);
+    expect(getBlock).toHaveBeenCalledTimes(2);
   });
 
-  it("a stalled chain: minutes 2, 3 and 4 share block 8; of two blocks with the same timestamp the lower is taken", async () => {
-    const { client } = chain(TIMES);
-    // the ends are 1180, 1240 and 1300: nothing between block 7 (1125) and blocks 8 and 9 (both 1300)
-    expect((await seedBlocks(client, L, 2, 4, 7n, 10n)).map((s) => [s.minute, s.block])).toEqual([[2, 8n], [3, 8n], [4, 8n]]);
-  });
+  it("binary searches the first non-skipped block at or after minute end", async () => {
+    const launchTime = 1_700_000_000;
+    // Slots 100..200 advance 2s/slot; slots 129, 130, 131 are skipped -> minute 0 end (1_700_000_060) lands at slot 132!
+    const skipped = new Set<bigint>([129n, 130n, 131n]);
+    const rpc: SeedRpc = {
+      async getSlot() {
+        return 200n;
+      },
+      async getBlockMeta(slot: bigint): Promise<BlockMeta | null> {
+        if (skipped.has(slot)) return null;
+        return {
+          slot,
+          blockTime: launchTime + Number(slot - 100n) * 2,
+          blockhash: fakeHash(Number(slot)),
+        };
+      },
+      async getBlocksWithLimit(start: bigint, limit: number): Promise<bigint[]> {
+        const out: bigint[] = [];
+        for (let s = start; out.length < limit && s <= 200n; s++) {
+          if (!skipped.has(s)) out.push(s);
+        }
+        return out;
+      },
+    };
 
-  it("reads only between lo and hi, by number, each block once", async () => {
-    const { client, reads } = chain(TIMES);
-    await seedBlocks(client, L, 1, 2, 4n, 9n);
-    expect(reads.length).toBeGreaterThan(0);
-    expect(reads.every((n) => n >= 4n && n <= 9n)).toBe(true);
-    expect(new Set(reads).size).toBe(reads.length);
-  });
-
-  it("about log2(range) reads for a minute on a long range", async () => {
-    const { client, reads } = chain(Array.from({ length: 10_000 }, (_, i) => i)); // one block a second from time 0
-    expect(await seedBlocks(client, 0, 0, 0, 0n, 9_999n)).toEqual([{ minute: 0, block: 60n, hash: hashOf(60n) }]);
-    expect(reads.length).toBeLessThanOrEqual(16);
-  });
-
-  it("hi before the end of the last minute, or lo above hi, is a SeedRangeError (the refBlock is too early)", async () => {
-    const { client } = chain(TIMES);
-    await expect(seedBlocks(client, L, 0, 5, 0n, 10n)).rejects.toBeInstanceOf(SeedRangeError); // minute 5 ends at 1360
-    await expect(seedBlocks(client, L, 0, 0, 0n, 3n)).rejects.toThrow("block 3 (time 1059) is before the end of minute 0 (1060)");
-    await expect(seedBlocks(client, L, 0, 0, 5n, 4n)).rejects.toBeInstanceOf(SeedRangeError);
-  });
-
-  it("an RPC that answers another block is an error, not a SeedRangeError", async () => {
-    const { client } = chain(TIMES, { lie: true });
-    const e = await seedBlocks(client, L, 0, 0, 0n, 10n).catch((x: unknown) => x);
-    expect(e).toBeInstanceOf(Error);
-    expect(e).not.toBeInstanceOf(SeedRangeError);
-    expect((e as Error).message).toMatch(/asked for block 10/);
-  });
-
-  it("an empty minute range reads nothing", async () => {
-    const { client, reads } = chain(TIMES);
-    expect(await seedBlocks(client, L, 3, 2, 0n, 10n)).toEqual([]);
-    expect(reads).toEqual([]);
+    const seeds = await fetchMinuteSeeds(rpc, {
+      launchTime,
+      fromMinute: 0,
+      throughMinute: 1,
+      startSlot: 100n,
+      refSlot: 200n,
+    });
+    expect(seeds).toHaveLength(2);
+    expect(seeds[0].block).toBe(132n); // skipped 130 & 131, cleanly picked 132
+    expect(seeds[1].block).toBe(160n); // launchTime + 120s = slot 160
   });
 });
