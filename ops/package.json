@@ -15,7 +15,9 @@
     "scale-check": "tsx src/scale-check.ts"
   },
   "dependencies": {
+    "@ellipsis-labs/rise": "^0.11.1",
     "@hlo/calc": "file:../calc",
+    "@solana/kit": "^8.5.0",
     "aws4fetch": "1.0.20",
     "viem": "^2.21.0"
   },

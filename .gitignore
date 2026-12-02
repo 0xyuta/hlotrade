@@ -23,3 +23,7 @@ mainnet/
 contracts/deployments/31337.json
 contracts/fast/
 testnet/
+target/
+.anchor/
+test-ledger/
+*-keypair.json
