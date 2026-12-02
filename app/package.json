@@ -18,6 +18,8 @@
   },
   "dependencies": {
     "@ellipsis-labs/rise": "0.11.1",
+    "@hlo/calc": "file:../calc",
+    "@noble/hashes": "^2.0.1",
     "@solana/kit": "8.5.0",
     "@wallet-standard/app": "1.1.1",
     "lightweight-charts": "5.2.1",
@@ -25,7 +27,6 @@
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
-    "@hlo/calc": "file:../calc",
     "@testing-library/dom": "^10.4.0",
     "@testing-library/react": "^16.0.0",
     "@types/node": "^22.0.0",

@@ -6,18 +6,22 @@ import {
   createTransactionMessage,
   getBase58Decoder,
   getBase64Decoder,
+  getBase64Encoder,
   getBase64EncodedWireTransaction,
   getTransactionEncoder,
   pipe,
   setTransactionMessageFeePayer,
   setTransactionMessageLifetimeUsingBlockhash,
-  type Address,
   type Instruction,
 } from "@solana/kit";
 import { SolanaNotSentError, SolanaRejectedError, SolanaUnconfirmedError, type SolanaSigner } from "./solana";
 
 export const COMPUTE_BUDGET_PROGRAM_ID = address("ComputeBudget111111111111111111111111111111");
+export const SOLANA_MAX_TX_BYTES = 1232;
 export const FLIGHT_ORDER_CU = 450_000;
+export const CLAIM_CU = 250_000;
+export const STAKE_CU = 150_000;
+export const SWAP_CU = 250_000;
 export const DEFAULT_PRIORITY_MICROLAMPORTS = 10_000n;
 
 export function buildComputeBudgetIxs(computeUnits?: number, priorityMicroLamports = DEFAULT_PRIORITY_MICROLAMPORTS): Instruction[] {
@@ -37,9 +41,16 @@ export function buildComputeBudgetIxs(computeUnits?: number, priorityMicroLampor
   return out;
 }
 
-const b64 = getBase64Decoder();
+const b64Dec = getBase64Decoder();
+const b64Enc = getBase64Encoder();
 const b58 = getBase58Decoder();
 const txEnc = getTransactionEncoder();
+
+export function assertTxSizeWithinLimit(bytes: Uint8Array, label = "Transaction"): void {
+  if (bytes.length > SOLANA_MAX_TX_BYTES) {
+    throw new Error(`${label} is ${bytes.length} bytes, exceeding Solana's ${SOLANA_MAX_TX_BYTES}-byte limit.`);
+  }
+}
 
 export async function confirmSignature(
   rpc: ReturnType<typeof createSolanaRpc>,
@@ -67,8 +78,8 @@ export async function confirmSignature(
 
 /**
  * Compiles a version-0 Solana transaction with a fresh confirmed blockhash, optional compute
- * unit limit + priority fee, signs via Wallet Standard (Solflare/Phantom/Backpack), broadcasts,
- * and waits for confirmation.
+ * unit limit + priority fee, enforces Solana's 1232-byte wire limit, signs via Wallet Standard
+ * (Solflare/Phantom/Backpack), broadcasts, and waits for confirmation.
  */
 export async function sendSolanaInstructions(args: {
   rpcUrl: string;
@@ -90,10 +101,38 @@ export async function sendSolanaInstructions(args: {
   );
   const compiled = compileTransaction(message);
   const unsignedBytes = new Uint8Array(txEnc.encode(compiled));
+  assertTxSizeWithinLimit(unsignedBytes);
 
   if (args.signer.kind === "sign") {
     const signedBytes = await args.signer.sign(unsignedBytes);
-    const wireB64 = b64.decode(signedBytes);
+    const wireB64 = b64Dec.decode(signedBytes);
+    const sig = await rpc
+      .sendTransaction(wireB64 as never, { encoding: "base64", preflightCommitment: "confirmed" })
+      .send();
+    return confirmSignature(rpc, String(sig), wireB64);
+  }
+
+  const sigBytes = await args.signer.signAndSend(unsignedBytes);
+  const sig = b58.decode(sigBytes);
+  return confirmSignature(rpc, sig);
+}
+
+/**
+ * Signs and sends a pre-built serialized base64 v0 transaction (e.g. Jupiter Swap V1 response),
+ * enforcing Solana's 1232-byte limit before handing off to Wallet Standard.
+ */
+export async function sendSerializedBase64Tx(args: {
+  rpcUrl: string;
+  signer: SolanaSigner;
+  txBase64: string;
+}): Promise<string> {
+  const rpc = createSolanaRpc(args.rpcUrl);
+  const unsignedBytes = new Uint8Array(b64Enc.encode(args.txBase64));
+  assertTxSizeWithinLimit(unsignedBytes, "Swap transaction");
+
+  if (args.signer.kind === "sign") {
+    const signedBytes = await args.signer.sign(unsignedBytes);
+    const wireB64 = b64Dec.decode(signedBytes);
     const sig = await rpc
       .sendTransaction(wireB64 as never, { encoding: "base64", preflightCommitment: "confirmed" })
       .send();
@@ -128,8 +167,9 @@ export async function signSolanaV0Base64(args: {
   );
   const compiled = compileTransaction(message);
   const unsignedBytes = new Uint8Array(txEnc.encode(compiled));
+  assertTxSizeWithinLimit(unsignedBytes, "Registration transaction");
   const signedBytes = await args.signer.sign(unsignedBytes);
-  return b64.decode(signedBytes);
+  return b64Dec.decode(signedBytes);
 }
 
 /** Extracts a concise, user-readable message from Wallet Standard, RPC, or Phoenix errors. */
@@ -145,6 +185,9 @@ export function friendlySolanaError(e: unknown): string {
   }
   if (/0x1\b|insufficient funds/i.test(raw)) {
     return "Insufficient token balance for this transaction.";
+  }
+  if (/slippage|exceeded|0x1771|6001/i.test(raw)) {
+    return "Price moved beyond your slippage limit. Try again or adjust slippage.";
   }
   return raw.length > 220 ? `${raw.slice(0, 220)}…` : raw;
 }

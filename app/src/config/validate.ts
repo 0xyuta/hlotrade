@@ -58,6 +58,12 @@ function isWsUrl(v: unknown): v is string {
   }
 }
 
+function isHttpUrlOrPath(v: unknown): v is string {
+  if (typeof v !== "string" || /["'\s]/.test(v)) return false;
+  if (v.startsWith("/")) return v.length > 1;
+  return isHttpUrl(v);
+}
+
 function isPubkey(v: unknown): v is string {
   return typeof v === "string" && BASE58_RE.test(v);
 }
@@ -79,7 +85,7 @@ export function validateConfig(raw: unknown): ValidateResult {
   if (!isHttpUrl(obj.rewardsBase) || !obj.rewardsBase.endsWith("/")) {
     return { kind: "invalid", reason: "rewardsBase must be an http(s) URL ending in /" };
   }
-  if (!isHttpUrl(obj.jupiterApi)) return { kind: "invalid", reason: "jupiterApi must be an http(s) URL" };
+  if (!isHttpUrlOrPath(obj.jupiterApi)) return { kind: "invalid", reason: "jupiterApi must be an http(s) URL or /api path" };
   if (!isPubkey(obj.builder)) return { kind: "invalid", reason: "builder must be a valid Solana pubkey" };
   if (!isPubkey(obj.programId)) return { kind: "invalid", reason: "programId must be a valid Solana pubkey" };
   if (!isPubkey(obj.hloMint)) return { kind: "invalid", reason: "hloMint must be a valid Solana pubkey" };

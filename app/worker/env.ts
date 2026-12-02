@@ -12,8 +12,12 @@ export interface RegistryBucket {
 export interface Env {
   ASSETS: AssetsFetcher;
   REGISTRY: RegistryBucket;
-  /** "testnet" or "mainnet" (wrangler.jsonc vars); anything else makes /api/register answer 503. */
+  /** "solana" (wrangler.jsonc vars). */
   HLO_NETWORK?: string;
+  /** Server-side Jupiter Portal API key (set via `wrangler secret put JUPITER_API_KEY`). Never exposed to browser. */
+  JUPITER_API_KEY?: string;
+  /** Optional upstream override; defaults to https://api.jup.ag/swap/v1. */
+  JUPITER_API_URL?: string;
 }
 
 /** request.cf fields the country block reads (ISO 3166-1 country, ISO 3166-2 subdivision code without the country). */

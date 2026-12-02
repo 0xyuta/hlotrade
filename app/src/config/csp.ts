@@ -11,6 +11,7 @@ export function connectSources(c: AppConfig | null): string[] {
   if (!c) return ["'none'"];
   const s = new Set<string>(["'self'"]);
   for (const u of [c.solanaRpc, c.phoenixApi, c.phoenixWs, c.rewardsBase, c.jupiterApi]) {
+    if (u.startsWith("/")) continue; // covered by 'self'
     const parsed = new URL(u);
     s.add(parsed.origin);
     // Allow matching ws(s) origin for Solana RPC subscriptions

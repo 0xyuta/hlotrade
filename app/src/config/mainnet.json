@@ -9,7 +9,7 @@
   "hloMint": "BAFW1pK9r7nqdTTKTjX9Y8L6wGVvALXwaqX5LPsAHVXK",
   "usdcMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
   "rewardsBase": "https://files-sol.hlotrade.xyz/mainnet-beta/",
-  "jupiterApi": "https://api.jup.ag/swap/v1",
+  "jupiterApi": "/api/jup",
   "popOdds": 60,
   "withdrawEnabled": true
 }

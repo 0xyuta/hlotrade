@@ -1,6 +1,7 @@
 import { isBlocked } from "../src/geo/blocked.js";
 import type { Cf, Env } from "./env.js";
 import { withSecurityHeaders } from "./headers.js";
+import { handleJupiterProxy } from "./jupiter.js";
 
 const BLOCKED_PAGE =
   '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>HLO</title></head>' +
@@ -23,6 +24,9 @@ export async function handle(request: Request, env: Env, cf: Cf | undefined): Pr
     );
   }
   const url = new URL(request.url);
+  if (url.pathname.startsWith("/api/jup/")) {
+    return withSecurityHeaders(await handleJupiterProxy(request, env));
+  }
   if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {
     return withSecurityHeaders(api(404, "Not found."));
   }
