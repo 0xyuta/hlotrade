@@ -16,7 +16,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import devnetJson from "../src/config/devnet.json" with { type: "json" };
 import mainnetJson from "../src/config/mainnet.json" with { type: "json" };
 import { buildDevnetFillIxs, SPL_MEMO_PROGRAM_ID } from "../src/phoenix/devnetTrade";
-import { handleDevnetFaucet } from "../worker/faucet";
+import { handleDevnetFaucet, resetFaucetRateLimitCacheForTests } from "../worker/faucet";
 import { ConfigProvider } from "../src/config/context";
 import { validateConfig, type AppConfig, type RaydiumPoolAppConfig } from "../src/config/validate";
 import { userBucket, verifyUserProof } from "../src/rewards/files";
@@ -401,5 +401,47 @@ describe("Day 5 screens & Explore grouping", () => {
       { HLO_NETWORK: "devnet", DEVNET_FAUCET_KEY: "[]", DEVNET_USDC_MINT: devnetJson.usdcMint },
     );
     expect(badWalletRes.status).toBe(400);
+
+    // Rate limiting: second request for the same wallet within cooldown must return 429
+    resetFaucetRateLimitCacheForTests();
+    const r2Map = new Map<string, string>();
+    const fakeBucket = {
+      head: async (k: string) => (r2Map.has(k) ? {} : null),
+      get: async (k: string) =>
+        r2Map.has(k) ? { body: null, text: async () => r2Map.get(k)! } : null,
+      put: async (k: string, v: string) => {
+        r2Map.set(k, v);
+        return {};
+      },
+    };
+    const mkReq = () =>
+      new Request("https://sol.hlotrade.xyz/api/faucet", {
+        method: "POST",
+        headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.10" },
+        body: JSON.stringify({ wallet: DEMO_USER }),
+      });
+    // First attempt passes rate limit (fails key length -> 500, but cooldown is recorded)
+    const first = await handleDevnetFaucet(
+      mkReq(),
+      { HLO_NETWORK: "devnet", DEVNET_FAUCET_KEY: "[]", DEVNET_USDC_MINT: devnetJson.usdcMint, REGISTRY: fakeBucket },
+      1_000_000,
+    );
+    expect(first.status).toBe(500);
+    // Second immediate attempt hits 429 with Retry-After
+    const second = await handleDevnetFaucet(
+      mkReq(),
+      { HLO_NETWORK: "devnet", DEVNET_FAUCET_KEY: "[]", DEVNET_USDC_MINT: devnetJson.usdcMint, REGISTRY: fakeBucket },
+      1_001_000,
+    );
+    expect(second.status).toBe(429);
+    expect(Number(second.headers.get("retry-after"))).toBeGreaterThan(0);
+    // Verify R2 persistence even after in-memory cache reset (isolate restart)
+    resetFaucetRateLimitCacheForTests();
+    const third = await handleDevnetFaucet(
+      mkReq(),
+      { HLO_NETWORK: "devnet", DEVNET_FAUCET_KEY: "[]", DEVNET_USDC_MINT: devnetJson.usdcMint, REGISTRY: fakeBucket },
+      1_002_000,
+    );
+    expect(third.status).toBe(429);
   });
 });

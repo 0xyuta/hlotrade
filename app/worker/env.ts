@@ -5,6 +5,7 @@ export interface AssetsFetcher {
 
 export interface R2ObjectBodyLike {
   body: ReadableStream | null;
+  text?(): Promise<string>;
   httpMetadata?: {
     contentType?: string;
     contentEncoding?: string;

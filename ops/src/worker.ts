@@ -101,30 +101,33 @@ export async function runCheckpointTick(args: {
     return { settled: false, dryRun };
   }
 
+  // Bound per-tick catch-up span to 20 minutes so long restarts settle incrementally without RPC bursts
+  const throughMinute = Math.min(latestCompletedMinute, calc.nextMinute + 19);
+
   // Strict immutability guard (Guardrail #1): never re-settle an already-published minute
-  if (latestCompletedMinute <= publishedThroughMinute) {
+  if (throughMinute <= publishedThroughMinute) {
     return { settled: false, dryRun };
   }
 
   // Pull any missed fills via poller (deduped by (signature, ixIndex))
   await indexer.pollNewFills(calc.nextMinute);
 
-  const rows = indexer.rowsForRange(calc.nextMinute, latestCompletedMinute);
+  const rows = indexer.rowsForRange(calc.nextMinute, throughMinute);
   // If nobody holds points yet, skip getBlock lookups for empty pre-activity catch-up minutes
   const skipQuietBeforeMinute =
     calc.pointsTotal === 0n
       ? rows.length > 0
         ? rows[0].minute
-        : latestCompletedMinute
+        : throughMinute
       : undefined;
-  const activeSpan = latestCompletedMinute - (skipQuietBeforeMinute ?? calc.nextMinute) + 5;
+  const activeSpan = throughMinute - (skipQuietBeforeMinute ?? calc.nextMinute) + 5;
   const estSlotsBack = BigInt(Math.max(5, activeSpan)) * 200n;
   const startSlot = saved ? BigInt(saved.lastSeedSlot) : refSlot > estSlotsBack ? refSlot - estSlotsBack : 0n;
 
   const seeds = await fetchMinuteSeeds(seedRpc, {
     launchTime,
     fromMinute: calc.nextMinute,
-    throughMinute: latestCompletedMinute,
+    throughMinute,
     startSlot,
     refSlot,
     skipQuietBeforeMinute,
@@ -139,7 +142,7 @@ export async function runCheckpointTick(args: {
     onChain.totalRefined >= prevRefinedTotal ? onChain.totalRefined - prevRefinedTotal : 0n;
 
   const res = applyCheckpoint(calc, {
-    throughMinute: latestCompletedMinute,
+    throughMinute,
     refBlock: refSlot,
     rows,
     seeds,

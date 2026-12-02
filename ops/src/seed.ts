@@ -10,6 +10,8 @@ export interface SeedRpc {
   getSlot(): Promise<bigint>;
   getBlockMeta(slot: bigint): Promise<BlockMeta | null>;
   getBlocksWithLimit(startSlot: bigint, limit: number): Promise<bigint[]>;
+  /** Optional lightweight timestamp lookup used during binary search to conserve `getBlock` quota. */
+  getBlockTime?(slot: bigint): Promise<number | null>;
 }
 
 /**
@@ -53,6 +55,7 @@ export function makeSolanaSeedRpc(rpc: {
     limit: number,
     opts?: { commitment?: "confirmed" },
   ): { send(): Promise<readonly bigint[]> };
+  getBlockTime?(slot: bigint): { send(): Promise<bigint | number | null> };
 }): SeedRpc {
   return {
     getSlot: () => rpc.getSlot({ commitment: "confirmed" }).send(),
@@ -89,6 +92,22 @@ export function makeSolanaSeedRpc(rpc: {
       );
       return [...list];
     },
+    ...(rpc.getBlockTime
+      ? {
+          async getBlockTime(slot: bigint): Promise<number | null> {
+            try {
+              const t = await withRateLimitRetry(() => rpc.getBlockTime!(slot).send());
+              return t === null ? null : Number(t);
+            } catch (e: unknown) {
+              const code = (e as { context?: { __code?: number }; code?: number })?.context?.__code ?? (e as { code?: number })?.code;
+              if (code === -32007 || code === -32009 || /skipped|missing|not available/i.test(String(e))) {
+                return null;
+              }
+              throw e;
+            }
+          },
+        }
+      : {}),
   };
 }
 
@@ -107,9 +126,47 @@ async function nextProducedBlock(rpc: SeedRpc, startSlot: bigint, maxSlot: bigin
   return null;
 }
 
+async function nextProducedTime(
+  rpc: SeedRpc,
+  startSlot: bigint,
+  maxSlot: bigint,
+  timeCache: Map<bigint, { slot: bigint; blockTime: number }>,
+): Promise<{ slot: bigint; blockTime: number } | null> {
+  if (startSlot > maxSlot) return null;
+  const cached = timeCache.get(startSlot);
+  if (cached) return cached;
+  if (!rpc.getBlockTime) {
+    const b = await nextProducedBlock(rpc, startSlot, maxSlot);
+    if (!b || b.blockTime === null) return null;
+    const hit = { slot: b.slot, blockTime: b.blockTime };
+    timeCache.set(startSlot, hit);
+    timeCache.set(b.slot, hit);
+    return hit;
+  }
+  const direct = await rpc.getBlockTime(startSlot);
+  if (direct !== null) {
+    const hit = { slot: startSlot, blockTime: direct };
+    timeCache.set(startSlot, hit);
+    return hit;
+  }
+  const produced = await rpc.getBlocksWithLimit(startSlot, 10);
+  for (const s of produced) {
+    if (s > maxSlot) return null;
+    const t = await rpc.getBlockTime(s);
+    if (t !== null) {
+      const hit = { slot: s, blockTime: t };
+      timeCache.set(startSlot, hit);
+      timeCache.set(s, hit);
+      return hit;
+    }
+  }
+  return null;
+}
+
 /**
  * Finds the first produced Solana block at or after `targetTime` via binary search in `[lo, hi]`,
- * cleanly handling skipped slots without wasting RPC credits.
+ * using lightweight `getBlockTime` probes when available and calling `getBlock` ONLY ONCE on the
+ * winning slot (dramatically reducing RPC credit usage on public RPCs).
  */
 async function firstBlockAtOrAfter(
   rpc: SeedRpc,
@@ -117,45 +174,45 @@ async function firstBlockAtOrAfter(
   hiSlot: bigint,
   targetTime: number,
   cache: Map<bigint, BlockMeta>,
+  timeCache: Map<bigint, { slot: bigint; blockTime: number }>,
 ): Promise<BlockMeta> {
-  const getAtOrAfter = async (s: bigint): Promise<BlockMeta | null> => {
-    const cached = cache.get(s);
+  const resolveFinalBlock = async (slot: bigint): Promise<BlockMeta> => {
+    const cached = cache.get(slot);
     if (cached) return cached;
-    const b = await nextProducedBlock(rpc, s, hiSlot);
-    if (b) {
-      cache.set(b.slot, b);
-      cache.set(s, b);
-    }
+    const b = await nextProducedBlock(rpc, slot, hiSlot);
+    if (!b) throw new Error(`no Solana seed block found at ${slot}`);
+    cache.set(slot, b);
+    cache.set(b.slot, b);
     return b;
   };
 
   let lo = loSlot;
   let hi = hiSlot;
-  let best: BlockMeta | null = null;
+  let bestSlot: bigint | null = null;
 
-  const hiBlock = await getAtOrAfter(hi);
-  if (!hiBlock || (hiBlock.blockTime ?? 0) < targetTime) {
-    throw new Error(`refSlot ${hiSlot} blockTime ${hiBlock?.blockTime ?? "null"} is before target ${targetTime}`);
+  const hiHit = await nextProducedTime(rpc, hi, hiSlot, timeCache);
+  if (!hiHit || hiHit.blockTime < targetTime) {
+    throw new Error(`refSlot ${hiSlot} blockTime ${hiHit?.blockTime ?? "null"} is before target ${targetTime}`);
   }
-  best = hiBlock;
+  bestSlot = hiHit.slot;
 
-  const loBlock = await getAtOrAfter(lo);
-  if (loBlock && (loBlock.blockTime ?? 0) >= targetTime) {
-    return loBlock;
+  const loHit = await nextProducedTime(rpc, lo, hiSlot, timeCache);
+  if (loHit && loHit.blockTime >= targetTime) {
+    return resolveFinalBlock(loHit.slot);
   }
 
   // Narrow search window using Solana's ~0.4s slot cadence when catching up across many minutes
-  if (loBlock && loBlock.blockTime !== null && hi - lo > 300n) {
-    const dt = targetTime - loBlock.blockTime;
+  if (loHit && hi - lo > 300n) {
+    const dt = targetTime - loHit.blockTime;
     if (dt > 0) {
-      const est = loBlock.slot + BigInt(Math.ceil(dt * 2.8)) + 30n;
+      const est = loHit.slot + BigInt(Math.ceil(dt * 2.8)) + 30n;
       if (est < hi) {
-        const estBlock = await getAtOrAfter(est);
-        if (estBlock && (estBlock.blockTime ?? 0) >= targetTime) {
-          best = estBlock;
-          hi = estBlock.slot - 1n;
-        } else if (estBlock) {
-          lo = estBlock.slot + 1n;
+        const estHit = await nextProducedTime(rpc, est, hiSlot, timeCache);
+        if (estHit && estHit.blockTime >= targetTime) {
+          bestSlot = estHit.slot;
+          hi = estHit.slot - 1n;
+        } else if (estHit) {
+          lo = estHit.slot + 1n;
         }
       }
     }
@@ -163,22 +220,22 @@ async function firstBlockAtOrAfter(
 
   while (lo <= hi) {
     const mid = (lo + hi) >> 1n;
-    const midBlock = await getAtOrAfter(mid);
-    if (!midBlock) {
+    const midHit = await nextProducedTime(rpc, mid, hiSlot, timeCache);
+    if (!midHit) {
       hi = mid - 1n;
       continue;
     }
-    if ((midBlock.blockTime ?? 0) >= targetTime) {
-      best = midBlock;
+    if (midHit.blockTime >= targetTime) {
+      bestSlot = midHit.slot;
       if (mid === 0n) break;
       hi = mid - 1n;
     } else {
-      lo = midBlock.slot + 1n;
+      lo = midHit.slot + 1n;
     }
   }
 
-  if (!best) throw new Error(`no Solana seed block found for target ${targetTime} in [${loSlot}, ${hiSlot}]`);
-  return best;
+  if (bestSlot === null) throw new Error(`no Solana seed block found for target ${targetTime} in [${loSlot}, ${hiSlot}]`);
+  return resolveFinalBlock(bestSlot);
 }
 
 /** Finds a deterministic non-popping placeholder hash for empty pre-activity catch-up minutes (0 points). */
@@ -209,6 +266,7 @@ export async function fetchMinuteSeeds(
   },
 ): Promise<Seed[]> {
   const cache = new Map<bigint, BlockMeta>();
+  const timeCache = new Map<bigint, { slot: bigint; blockTime: number }>();
   const seeds: Seed[] = [];
   const activeStart =
     args.skipQuietBeforeMinute !== undefined && args.skipQuietBeforeMinute > args.fromMinute
@@ -224,6 +282,7 @@ export async function fetchMinuteSeeds(
       args.refSlot,
       args.launchTime + (activeStart + 1) * MINUTE,
       cache,
+      timeCache,
     );
     const anchorSlot = firstActiveBlock.slot > 0n ? firstActiveBlock.slot - 1n : 0n;
     for (let m = args.fromMinute; m < activeStart; m++) {
@@ -241,7 +300,7 @@ export async function fetchMinuteSeeds(
     cursorSlot = firstActiveBlock.slot;
     for (let m = activeStart + 1; m <= args.throughMinute; m++) {
       const targetTime = args.launchTime + (m + 1) * MINUTE;
-      const block = await firstBlockAtOrAfter(rpc, cursorSlot, args.refSlot, targetTime, cache);
+      const block = await firstBlockAtOrAfter(rpc, cursorSlot, args.refSlot, targetTime, cache, timeCache);
       seeds.push({
         minute: m,
         block: block.slot,
@@ -254,7 +313,7 @@ export async function fetchMinuteSeeds(
 
   for (let m = args.fromMinute; m <= args.throughMinute; m++) {
     const targetTime = args.launchTime + (m + 1) * MINUTE;
-    const block = await firstBlockAtOrAfter(rpc, cursorSlot, args.refSlot, targetTime, cache);
+    const block = await firstBlockAtOrAfter(rpc, cursorSlot, args.refSlot, targetTime, cache, timeCache);
     seeds.push({
       minute: m,
       block: block.slot,

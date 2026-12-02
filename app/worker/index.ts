@@ -19,7 +19,7 @@ const SAFE_R2_KEY_RE = /^[a-z0-9/_-]+\.json$/i;
 
 async function serveRewardsObject(pathname: string, env: Env): Promise<Response> {
   const key = pathname.slice("/rewards/".length);
-  if (!key || key.includes("..") || !SAFE_R2_KEY_RE.test(key) || !env.REGISTRY?.get) {
+  if (!key || key.startsWith("_") || key.includes("..") || !SAFE_R2_KEY_RE.test(key) || !env.REGISTRY?.get) {
     return api(404, "Not found.");
   }
   const obj = await env.REGISTRY.get(key);
