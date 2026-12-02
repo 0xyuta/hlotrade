@@ -1,0 +1,279 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import {
+  AccountRole,
+  address,
+  getProgramDerivedAddress,
+  type Address,
+  type Instruction,
+} from "@solana/kit";
+import { concatBytes, TOKEN_PROGRAM_ID, u64Le } from "./hlo-program.js";
+
+export const RAYDIUM_CPMM_PROGRAM_ID = address("CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C");
+export const RAYDIUM_SWAP_BASE_INPUT_DISC = sha256(new TextEncoder().encode("global:swap_base_input")).slice(0, 8);
+const FEE_DENOM = 1_000_000n;
+
+export interface RaydiumPoolConfig {
+  poolState: Address;
+  ammConfig: Address;
+  token0Vault: Address;
+  token1Vault: Address;
+  token0Mint: Address;
+  token1Mint: Address;
+  observationState: Address;
+  /** Pool trade fee rate in parts per 1,000,000 (standard Raydium CPMM = 2500 = 0.25%). */
+  tradeFeeRate: bigint;
+}
+
+export interface SwapQuoteResult {
+  venue: "jupiter" | "raydium-cpmm";
+  inputMint: Address;
+  outputMint: Address;
+  amountIn: bigint;
+  expectedOut: bigint;
+  minOut: bigint;
+  slippageBps: number;
+  /** Raw Jupiter quote JSON when venue === "jupiter". */
+  jupiterQuote?: unknown;
+}
+
+export function applySlippageMinOut(expectedOut: bigint, slippageBps: number): bigint {
+  if (slippageBps < 1 || slippageBps > 5_000) throw new Error(`invalid slippageBps ${slippageBps}`);
+  if (expectedOut <= 0n) throw new Error("expectedOut must be positive");
+  const minOut = (expectedOut * BigInt(10_000 - slippageBps)) / 10_000n;
+  if (minOut <= 0n) throw new Error("minOut rounded to zero");
+  return minOut;
+}
+
+/**
+ * Constant-product Raydium CPMM quote (matching `CurveCalculator::swap_base_input_without_fees`).
+ */
+export function quoteRaydiumCpmmMath(args: {
+  amountIn: bigint;
+  inputReserve: bigint;
+  outputReserve: bigint;
+  tradeFeeRate: bigint;
+  slippageBps: number;
+}): { expectedOut: bigint; minOut: bigint } {
+  if (args.amountIn <= 0n) throw new Error("amountIn must be positive");
+  if (args.inputReserve <= 0n || args.outputReserve <= 0n) throw new Error("empty pool reserves");
+  // Ceiling fee deduction matching Raydium cp-swap Fees::trading_fee
+  const tradeFee = (args.amountIn * args.tradeFeeRate + FEE_DENOM - 1n) / FEE_DENOM;
+  const effectiveIn = args.amountIn - tradeFee;
+  if (effectiveIn <= 0n) throw new Error("amountIn too small after fee");
+  const expectedOut = (effectiveIn * args.outputReserve) / (args.inputReserve + effectiveIn);
+  if (expectedOut <= 0n) throw new Error("output amount is zero");
+  return {
+    expectedOut,
+    minOut: applySlippageMinOut(expectedOut, args.slippageBps),
+  };
+}
+
+export async function findRaydiumCpmmAuthority(programId: Address = RAYDIUM_CPMM_PROGRAM_ID): Promise<Address> {
+  return (
+    await getProgramDerivedAddress({
+      programAddress: programId,
+      seeds: [new TextEncoder().encode("vault_and_lp_mint_auth_seed")],
+    })
+  )[0];
+}
+
+/**
+ * Builds the 13-account Raydium CPMM `swap_base_input` instruction directly in `@solana/kit`
+ * with strict `minimumAmountOut` slippage enforcement.
+ */
+export async function buildRaydiumCpmmSwapIx(args: {
+  payer: Address;
+  pool: RaydiumPoolConfig;
+  inputMint: Address;
+  userInputAta: Address;
+  userOutputAta: Address;
+  amountIn: bigint;
+  minOut: bigint;
+  programId?: Address;
+}): Promise<Instruction> {
+  if (args.amountIn <= 0n || args.minOut <= 0n) {
+    throw new Error("Raydium swap requires positive amountIn and minOut");
+  }
+  const zeroForOne = args.inputMint === args.pool.token0Mint;
+  if (!zeroForOne && args.inputMint !== args.pool.token1Mint) {
+    throw new Error(`inputMint ${args.inputMint} does not match Raydium pool mints`);
+  }
+
+  const inputVault = zeroForOne ? args.pool.token0Vault : args.pool.token1Vault;
+  const outputVault = zeroForOne ? args.pool.token1Vault : args.pool.token0Vault;
+  const outputMint = zeroForOne ? args.pool.token1Mint : args.pool.token0Mint;
+  const programId = args.programId ?? RAYDIUM_CPMM_PROGRAM_ID;
+  const authority = await findRaydiumCpmmAuthority(programId);
+
+  return {
+    programAddress: programId,
+    accounts: [
+      { address: args.payer, role: AccountRole.READONLY_SIGNER },
+      { address: authority, role: AccountRole.READONLY },
+      { address: args.pool.ammConfig, role: AccountRole.READONLY },
+      { address: args.pool.poolState, role: AccountRole.WRITABLE },
+      { address: args.userInputAta, role: AccountRole.WRITABLE },
+      { address: args.userOutputAta, role: AccountRole.WRITABLE },
+      { address: inputVault, role: AccountRole.WRITABLE },
+      { address: outputVault, role: AccountRole.WRITABLE },
+      { address: TOKEN_PROGRAM_ID, role: AccountRole.READONLY },
+      { address: TOKEN_PROGRAM_ID, role: AccountRole.READONLY },
+      { address: args.inputMint, role: AccountRole.READONLY },
+      { address: outputMint, role: AccountRole.READONLY },
+      { address: args.pool.observationState, role: AccountRole.WRITABLE },
+    ],
+    data: concatBytes(RAYDIUM_SWAP_BASE_INPUT_DISC, u64Le(args.amountIn), u64Le(args.minOut)),
+  };
+}
+
+/**
+ * Fetches a Jupiter Swap V1 quote (`api.jup.ag/swap/v1/quote`) with optional free `x-api-key`,
+ * strictly enforcing `slippageBps` and verifying `otherAmountThreshold` (`minOut`).
+ */
+export async function quoteJupiter(args: {
+  apiUrl: string;
+  apiKey?: string;
+  inputMint: Address;
+  outputMint: Address;
+  amountIn: bigint;
+  slippageBps: number;
+  fetchFn?: typeof fetch;
+}): Promise<SwapQuoteResult> {
+  const fetchFn = args.fetchFn ?? fetch;
+  const q = new URLSearchParams({
+    inputMint: args.inputMint,
+    outputMint: args.outputMint,
+    amount: args.amountIn.toString(),
+    slippageBps: String(args.slippageBps),
+    restrictIntermediateTokens: "true",
+  });
+  const headers: Record<string, string> = { accept: "application/json" };
+  if (args.apiKey) headers["x-api-key"] = args.apiKey;
+
+  const res = await fetchFn(`${args.apiUrl.replace(/\/$/, "")}/quote?${q}`, {
+    headers,
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!res.ok) throw new Error(`Jupiter quote failed: HTTP ${res.status}`);
+  const body = (await res.json()) as {
+    outAmount?: string;
+    otherAmountThreshold?: string;
+    error?: string;
+  };
+  if (body.error || !body.outAmount || !body.otherAmountThreshold) {
+    throw new Error(`Jupiter quote invalid: ${body.error ?? "missing outAmount"}`);
+  }
+  const expectedOut = BigInt(body.outAmount);
+  const jupMinOut = BigInt(body.otherAmountThreshold);
+  const strictMinOut = applySlippageMinOut(expectedOut, args.slippageBps);
+  // Enforce the tighter of Jupiter's threshold and our own slippage floor
+  const minOut = jupMinOut >= strictMinOut ? jupMinOut : strictMinOut;
+  if (jupMinOut < strictMinOut) {
+    throw new Error(`Jupiter otherAmountThreshold ${jupMinOut} violates slippage floor ${strictMinOut}`);
+  }
+  return {
+    venue: "jupiter",
+    inputMint: args.inputMint,
+    outputMint: args.outputMint,
+    amountIn: args.amountIn,
+    expectedOut,
+    minOut,
+    slippageBps: args.slippageBps,
+    jupiterQuote: body,
+  };
+}
+
+/** Requests a base64-encoded versioned swap transaction from Jupiter Swap V1. */
+export async function buildJupiterSwapTx(args: {
+  apiUrl: string;
+  apiKey?: string;
+  userPublicKey: Address;
+  quoteResponse: unknown;
+  fetchFn?: typeof fetch;
+}): Promise<string> {
+  const fetchFn = args.fetchFn ?? fetch;
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    accept: "application/json",
+  };
+  if (args.apiKey) headers["x-api-key"] = args.apiKey;
+
+  const res = await fetchFn(`${args.apiUrl.replace(/\/$/, "")}/swap`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      quoteResponse: args.quoteResponse,
+      userPublicKey: args.userPublicKey,
+      wrapAndUnwrapSol: false,
+      dynamicComputeUnitLimit: true,
+      prioritizationFeeLamports: "auto",
+    }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) throw new Error(`Jupiter swap build failed: HTTP ${res.status}`);
+  const body = (await res.json()) as { swapTransaction?: string; error?: string };
+  if (!body.swapTransaction) throw new Error(`Jupiter swap invalid: ${body.error ?? "missing swapTransaction"}`);
+  return body.swapTransaction;
+}
+
+/**
+ * Quotes USDC -> HLO via Jupiter (`api.jup.ag`) first, automatically falling back to direct
+ * Raydium CPMM constant-product reserves when Jupiter does not route a small pool.
+ */
+export async function quoteBuybackWithFallback(args: {
+  jupiterApiUrl?: string;
+  jupiterApiKey?: string;
+  raydiumPool?: RaydiumPoolConfig;
+  getTokenBalance: (vault: Address) => Promise<bigint>;
+  inputMint: Address;
+  outputMint: Address;
+  amountIn: bigint;
+  slippageBps: number;
+  fetchFn?: typeof fetch;
+}): Promise<SwapQuoteResult> {
+  let jupErr: unknown = null;
+  if (args.jupiterApiUrl) {
+    try {
+      return await quoteJupiter({
+        apiUrl: args.jupiterApiUrl,
+        apiKey: args.jupiterApiKey,
+        inputMint: args.inputMint,
+        outputMint: args.outputMint,
+        amountIn: args.amountIn,
+        slippageBps: args.slippageBps,
+        fetchFn: args.fetchFn,
+      });
+    } catch (e) {
+      jupErr = e;
+    }
+  }
+
+  if (!args.raydiumPool) {
+    throw new Error(`Jupiter quote failed and no Raydium CPMM fallback configured: ${String(jupErr)}`);
+  }
+
+  const zeroForOne = args.inputMint === args.raydiumPool.token0Mint;
+  const inputVault = zeroForOne ? args.raydiumPool.token0Vault : args.raydiumPool.token1Vault;
+  const outputVault = zeroForOne ? args.raydiumPool.token1Vault : args.raydiumPool.token0Vault;
+  const [inputReserve, outputReserve] = await Promise.all([
+    args.getTokenBalance(inputVault),
+    args.getTokenBalance(outputVault),
+  ]);
+  const { expectedOut, minOut } = quoteRaydiumCpmmMath({
+    amountIn: args.amountIn,
+    inputReserve,
+    outputReserve,
+    tradeFeeRate: args.raydiumPool.tradeFeeRate,
+    slippageBps: args.slippageBps,
+  });
+
+  return {
+    venue: "raydium-cpmm",
+    inputMint: args.inputMint,
+    outputMint: args.outputMint,
+    amountIn: args.amountIn,
+    expectedOut,
+    minOut,
+    slippageBps: args.slippageBps,
+  };
+}
