@@ -1,0 +1,57 @@
+{
+  "root": "0x03a6e8c0560c58564a6e4cf817959d9f8dc0d9b3df10a78a31e124e474b1fdd3",
+  "leaves": [
+    {
+      "user": "36bQKy5gGsAYFhz6aEK9ZJjbTiVXaPirHMa2yRqoQ2ZV",
+      "entitlement": "1000000000",
+      "proof": [
+        "0x1732209c6192b27c3b13b3dbb56e43172a40f42718786bec0f31b378162d3614",
+        "0x99249d76be1772a37f64b6f709dcfab28adae89586fab5dadc30a9afc657ae2b",
+        "0xa8f990ae5e5f57332de243d834d266538d7e0ee319598ee35dbc130a043c8aa9"
+      ]
+    },
+    {
+      "user": "5C5ZmJWzc7NZaWjq6VRdaSfF2e1mTN1Gc1ENnD7oYCaS",
+      "entitlement": "250000000",
+      "proof": [
+        "0x9e1736c43d19118e6ce4302118af337109491ecc52757dfb949bad6a7940b0c2",
+        "0xe0cfb31b206a7977858250e74587bc703103b1a3d25d3367fb2628a7d6744f32"
+      ]
+    },
+    {
+      "user": "7HZjCdxJwMaauKVZckY7baatbZY1LLHguuuTWSJH2r8u",
+      "entitlement": "1",
+      "proof": [
+        "0x5707888654f1bebd393ae3c9e7b529cdb8ccb1d9e972f6b0926b83e20a9efbc1",
+        "0x99249d76be1772a37f64b6f709dcfab28adae89586fab5dadc30a9afc657ae2b",
+        "0xa8f990ae5e5f57332de243d834d266538d7e0ee319598ee35dbc130a043c8aa9"
+      ]
+    },
+    {
+      "user": "9P3tdyPdGbncE8FJ91ebciWYAUgqeCuoekKNvjXxa6Uk",
+      "entitlement": "4999000000000000",
+      "proof": [
+        "0x75e927da28b77a5deb430a5241bcf86ea02e9cea543ab967222da974470a328e",
+        "0xef17d88a8045cee2eb03aeaa6db6264287333fc4ec361056aab0869f832ad4fc",
+        "0xa8f990ae5e5f57332de243d834d266538d7e0ee319598ee35dbc130a043c8aa9"
+      ]
+    },
+    {
+      "user": "BUY45JpwbqzdYw12fGm5bSMnVjowaMCG9MGMpEevZkUT",
+      "entitlement": "123456789",
+      "proof": [
+        "0x725365cd50615b2b689b52d3c7211de5a7e9d2135752af0b7c2f492fe6ca60b2",
+        "0xef17d88a8045cee2eb03aeaa6db6264287333fc4ec361056aab0869f832ad4fc",
+        "0xa8f990ae5e5f57332de243d834d266538d7e0ee319598ee35dbc130a043c8aa9"
+      ]
+    },
+    {
+      "user": "11111111111111111111111111111111",
+      "entitlement": "0",
+      "proof": [
+        "0x889851126a182524f17c39a6f7ba762dcbd77f6ee3749da015acdd58ead8cfcf",
+        "0xe0cfb31b206a7977858250e74587bc703103b1a3d25d3367fb2628a7d6744f32"
+      ]
+    }
+  ]
+}

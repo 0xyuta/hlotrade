@@ -1,12 +1,11 @@
-import type { Addr } from "./fills.js";
-import { feesByMinute } from "./apifills.js";
+import type { Addr } from "./address.js";
 import { minimumAt, popsAt, type PopMinimum, type Seed } from "./pop.js";
-import type { FeeRow } from "./table.js";
+import { feesByMinute, type FeeRow } from "./table.js";
 import { MAX_SUPPLY, POOL_RESERVE, TRADER_PER_MINUTE, VAULT_PER_MINUTE } from "./units.js";
 
 /** Display breakdown per user (not in the leaf). Invariant: mined + fromVault + refined == earned. */
 export interface UserTotals {
-  fees: bigint; // 1e-8 USDC paid in checkpointed minutes
+  fees: bigint; // 1e-6 USDC paid in checkpointed minutes
   mined: bigint;
   fromVault: bigint; // shares of vault pops
   refined: bigint;
@@ -14,12 +13,12 @@ export interface UserTotals {
 
 export interface CalcState {
   launchTime: number;
-  odds: number; // popOdds(chainId): each minute the vault pops with a 1-in-odds chance
+  odds: number; // each minute the vault pops with a 1-in-odds chance
   nextMinute: number; // first minute not yet in a checkpoint
-  refBlock: bigint; // the last checkpoint's refBlock (0n before the first)
+  refBlock: bigint; // the last checkpoint's refSlot (0n before the first)
   emitted: bigint; // all minute emission so far (trader parts + vault parts), for the supply room
   vault: bigint; // HLO in the vault now (what the last pop kept, plus everything since)
-  points: Map<Addr, bigint>; // points since the last pop, in fee units (1e-8 USDC)
+  points: Map<Addr, bigint>; // points since the last pop, in fee units (1e-6 USDC)
   pointsTotal: bigint;
   earned: Map<Addr, bigint>; // cumulative entitlement E(u)
   totals: Map<Addr, UserTotals>;
@@ -28,21 +27,21 @@ export interface CalcState {
 
 export interface CheckpointInput {
   throughMinute: number;
-  refBlock: bigint;
+  refBlock: bigint; // Solana reference slot
   rows: readonly FeeRow[]; // counted fees of minutes nextMinute..throughMinute
-  /** One seed per minute nextMinute..throughMinute, in order (ops/src/seed.ts). */
+  /** One seed per minute nextMinute..throughMinute, in order. */
   seeds: readonly Seed[];
-  burned: bigint; // HloToken.totalBurned() at refBlock
-  refined: bigint; // Σ Mining.Claimed.refined in (previous refBlock, refBlock]
-  claimed: ReadonlyMap<Addr, bigint>; // Mining.claimed[user] at refBlock
-  minimum: PopMinimum; // popMinimum(chainId): the least a wallet needs to share in a pop
-  quietFrom: number | null; // quietMinuteFrom(chainId): from this minute on, a minute nobody trades mines no trader HLO
+  burned: bigint; // GlobalConfig.total_burned at refBlock
+  refined: bigint; // Δ GlobalConfig.total_refined in (previous refBlock, refBlock]
+  claimed: ReadonlyMap<Addr, bigint>; // UserClaim.claimed at refBlock
+  minimum: PopMinimum; // minimum points to share in a pop
+  quietFrom: number | null; // from this minute on, a minute nobody trades mines 0 trader HLO
 }
 
-/** One pop of the vault (spec 2026-10-30 §2 rule 6). */
+/** One pop of the vault. */
 export interface VaultPop {
   minute: number;
-  block: bigint; // the minute's seed block
+  block: bigint; // the minute's seed slot
   amount: bigint; // what holders of points got (at most 90% of the vault)
   kept: bigint; // what stayed in the vault: the 10% plus rounding dust, or all of it when nobody had the minimum
   recipients: number; // holders whose share was above 0
@@ -63,13 +62,13 @@ export interface CheckpointResult {
   vault: bigint;
   points: Map<Addr, bigint>; // copy
   pointsTotal: bigint;
-  sharePoints: bigint; // the points that would share in a pop in the next minute: those of the wallets at the minimum
+  sharePoints: bigint; // points that would share in a pop in the next minute
   totalEntitled: bigint;
   entitlements: Map<Addr, bigint>; // E(u) > 0
   totals: Map<Addr, UserTotals>; // copy
 }
 
-const HASH_RE = /^0x[0-9a-fA-F]{64}$/;
+const HASH_RE = /^0x[0-9a-f]{64}$/;
 
 const checkOdds = (odds: unknown): number => {
   if (typeof odds !== "number" || !Number.isSafeInteger(odds) || odds < 1) throw new Error(`pop odds ${odds} is not a positive integer`);
@@ -78,8 +77,17 @@ const checkOdds = (odds: unknown): number => {
 
 export function newCalcState(launchTime: number, odds: number): CalcState {
   return {
-    launchTime, odds: checkOdds(odds), nextMinute: 0, refBlock: 0n, emitted: 0n, vault: 0n,
-    points: new Map(), pointsTotal: 0n, earned: new Map(), totals: new Map(), refiningCarry: 0n,
+    launchTime,
+    odds: checkOdds(odds),
+    nextMinute: 0,
+    refBlock: 0n,
+    emitted: 0n,
+    vault: 0n,
+    points: new Map(),
+    pointsTotal: 0n,
+    earned: new Map(),
+    totals: new Map(),
+    refiningCarry: 0n,
   };
 }
 
@@ -97,10 +105,7 @@ const pointsAtLeast = (points: ReadonlyMap<Addr, bigint>, least: bigint): bigint
   return sum;
 };
 
-/**
- * Rule 6: 90% of the vault by points among the wallets with at least `least` (each share rounded down); the vault keeps the
- * rest; every point resets, also those under the minimum. Mutates `s`.
- */
+/** 90% of the vault by points among wallets with at least `least`; 10% + dust stays; all points reset. */
 function pop(s: CalcState, minute: number, block: bigint, least: bigint): VaultPop {
   const v = s.vault;
   const pay = (v * 9n) / 10n;
@@ -127,12 +132,10 @@ function pop(s: CalcState, minute: number, block: bigint, least: bigint): VaultP
 }
 
 /**
- * Settles minutes nextMinute..throughMinute (spec 2026-10-29 §3 as changed by 2026-10-30 §2 and 2026-11-04): per minute
- * the trader emission (none in a minute nobody traded, from `quietFrom` on), the vault part and dust into the vault, the
- * fees into the points, then the pop test on the minute's seed. Then shares refining. Mutates `s`.
+ * Settles minutes nextMinute..throughMinute: activity-gated trader emission, vault emission & dust,
+ * points accrual, rolling vault pop test per minute's seed, then refining distribution by unclaimed balance.
  */
 export function applyCheckpoint(s: CalcState, c: CheckpointInput): CheckpointResult {
-  // Validate before touching the state, so a throw leaves `s` unchanged.
   if (!Number.isSafeInteger(c.throughMinute)) throw new Error(`throughMinute ${c.throughMinute} is not a safe integer`);
   if (c.burned < 0n) throw new Error(`burned ${c.burned} is negative`);
   if (c.refined < 0n) throw new Error(`refined ${c.refined} is negative`);
@@ -197,7 +200,7 @@ export function applyCheckpoint(s: CalcState, c: CheckpointInput): CheckpointRes
   s.nextMinute = c.throughMinute + 1;
   s.refBlock = c.refBlock;
 
-  // Refining (spec §3 rule 10): the pool plus carry, by unclaimed balance at refBlock.
+  // Refining: pool plus carry, distributed proportionally by unclaimed balance at refBlock.
   const pool = c.refined + s.refiningCarry;
   let shared = 0n;
   if (pool > 0n) {
@@ -230,40 +233,71 @@ export function applyCheckpoint(s: CalcState, c: CheckpointInput): CheckpointRes
     totalEntitled += e;
   }
   return {
-    throughMinute: c.throughMinute, refBlock: c.refBlock, emitted, toTraders, toVault, fees: feeSum, pops,
-    refiningPool: pool, refiningShared: shared, refiningCarry: s.refiningCarry,
-    vault: s.vault, points: new Map(s.points), pointsTotal: s.pointsTotal,
+    throughMinute: c.throughMinute,
+    refBlock: c.refBlock,
+    emitted,
+    toTraders,
+    toVault,
+    fees: feeSum,
+    pops,
+    refiningPool: pool,
+    refiningShared: shared,
+    refiningCarry: s.refiningCarry,
+    vault: s.vault,
+    points: new Map(s.points),
+    pointsTotal: s.pointsTotal,
     sharePoints: pointsAtLeast(s.points, minimumAt(c.minimum, s.nextMinute)),
-    totalEntitled, entitlements, totals: new Map([...s.totals].map(([u, t]) => [u, { ...t }] as const)),
+    totalEntitled,
+    entitlements,
+    totals: new Map([...s.totals].map(([u, t]) => [u, { ...t }] as const)),
   };
 }
 
 const byAddr = ([a]: [Addr, unknown], [b]: [Addr, unknown]) => (a < b ? -1 : a > b ? 1 : 0);
 
-/** Deterministic JSON (maps as sorted arrays, bigints as strings). Version 2: the vault pops. */
+/** Deterministic JSON state snapshot. Version 3: Solana 9-decimal HLO & 1e-6 USDC fees. */
 export function serializeState(s: CalcState): string {
   const m = (x: Map<Addr, bigint>) => [...x].sort(byAddr).map(([u, v]) => [u, v.toString()]);
-  const t = [...s.totals].sort(byAddr)
+  const t = [...s.totals]
+    .sort(byAddr)
     .map(([u, v]) => [u, v.fees.toString(), v.mined.toString(), v.fromVault.toString(), v.refined.toString()]);
   return JSON.stringify({
-    v: 2, launchTime: s.launchTime, odds: s.odds, nextMinute: s.nextMinute, refBlock: s.refBlock.toString(),
-    emitted: s.emitted.toString(), vault: s.vault.toString(), points: m(s.points), pointsTotal: s.pointsTotal.toString(),
-    earned: m(s.earned), totals: t, refiningCarry: s.refiningCarry.toString(),
+    v: 3,
+    launchTime: s.launchTime,
+    odds: s.odds,
+    nextMinute: s.nextMinute,
+    refBlock: s.refBlock.toString(),
+    emitted: s.emitted.toString(),
+    vault: s.vault.toString(),
+    points: m(s.points),
+    pointsTotal: s.pointsTotal.toString(),
+    earned: m(s.earned),
+    totals: t,
+    refiningCarry: s.refiningCarry.toString(),
   });
 }
 
 export function deserializeState(text: string): CalcState {
   const j = JSON.parse(text);
-  if (j.v === 1) throw new Error("calc state version 1 is from before the vault pops: start from a fresh state directory");
-  if (j.v !== 2) throw new Error("unknown calc state version");
+  if (j.v !== 3) throw new Error(`unsupported calc state version ${j.v} (expected 3 for Solana)`);
   if (!Number.isSafeInteger(j.launchTime)) throw new Error(`launchTime ${j.launchTime} is not a safe integer`);
   const odds = checkOdds(j.odds);
   const m = (a: [string, string][]) => new Map(a.map(([u, v]) => [u as Addr, BigInt(v)] as const));
   return {
-    launchTime: j.launchTime, odds, nextMinute: j.nextMinute, refBlock: BigInt(j.refBlock),
-    emitted: BigInt(j.emitted), vault: BigInt(j.vault), points: m(j.points), pointsTotal: BigInt(j.pointsTotal),
+    launchTime: j.launchTime,
+    odds,
+    nextMinute: j.nextMinute,
+    refBlock: BigInt(j.refBlock),
+    emitted: BigInt(j.emitted),
+    vault: BigInt(j.vault),
+    points: m(j.points),
+    pointsTotal: BigInt(j.pointsTotal),
     earned: m(j.earned),
-    totals: new Map((j.totals as string[][]).map(([u, f, mi, fv, r]) => [u as Addr, { fees: BigInt(f), mined: BigInt(mi), fromVault: BigInt(fv), refined: BigInt(r) }] as const)),
+    totals: new Map(
+      (j.totals as string[][]).map(
+        ([u, f, mi, fv, r]) => [u as Addr, { fees: BigInt(f), mined: BigInt(mi), fromVault: BigInt(fv), refined: BigInt(r) }] as const,
+      ),
+    ),
     refiningCarry: BigInt(j.refiningCarry),
   };
 }

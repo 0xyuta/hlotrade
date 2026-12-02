@@ -1,6 +1,6 @@
 {
   "name": "@hlo/calc",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "exports": { ".": "./src/index.ts" },
@@ -9,9 +9,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@openzeppelin/merkle-tree": "^1.0.7",
-    "lz4js": "^0.2.0",
-    "viem": "^2.21.0"
+    "@noble/hashes": "^2.0.1",
+    "@scure/base": "^2.0.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
