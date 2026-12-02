@@ -82,71 +82,73 @@ export async function runSweepAndBuyback(args: {
       throw new Error("BUILDER_KEYPAIR_PATH pubkey does not match BUILDER_AUTHORITY");
     }
 
-    const phoenix = createPhoenixClient({
-      apiUrl: cfg.phoenixApiUrl,
-      rpcUrl: cfg.rpcUrl,
-      exchangeMetadata: { stream: false },
-    });
-
-    try {
-      await phoenix.exchange.ready();
-
-      // Claim any T+1 pending Flight escrow fees (resting limit / conditional fills) signed strictly by builder.json
-      if (cfg.escrowSenderAuthority && !dryRun) {
-        try {
-          const acceptIx = await phoenix.ixs.buildAcceptEscrowRequest({
-            senderAuthority: cfg.escrowSenderAuthority as never,
-            receiverAuthority: cfg.builderAuthority as never,
-          });
-          const sig = await sendAndConfirmIxs(rpc, builderSigner, [acceptIx], {
-            computeUnits: 150_000,
-            priorityMicroLamports: cfg.priorityMicroLamports,
-            version: 0,
-          });
-          signatures.push(sig);
-        } catch {
-          // No pending escrow request ready to claim
-        }
-      }
+    if (cfg.cluster === "mainnet-beta") {
+      const phoenix = createPhoenixClient({
+        apiUrl: cfg.phoenixApiUrl,
+        rpcUrl: cfg.rpcUrl,
+        exchangeMetadata: { stream: false },
+      });
 
       try {
-        const snap = await phoenix.api.traders().getTraderStateSnapshot(cfg.builderAuthority as never, {
-          traderPdaIndex: 0,
-        });
-        const cross = snap.snapshot?.subaccounts?.find((s: { subaccountIndex?: number }) => s.subaccountIndex === 0);
-        const rawBal = Number((cross as { usdcBalance?: string | number; collateral?: string | number } | undefined)?.usdcBalance ?? 0);
-        if (Number.isFinite(rawBal) && rawBal > 0) {
-          phoenixCollateralMicroUsdc = BigInt(Math.floor(rawBal * 1_000_000));
+        await phoenix.exchange.ready();
+
+        // Claim any T+1 pending Flight escrow fees (resting limit / conditional fills) signed strictly by builder.json
+        if (cfg.escrowSenderAuthority && !dryRun) {
+          try {
+            const acceptIx = await phoenix.ixs.buildAcceptEscrowRequest({
+              senderAuthority: cfg.escrowSenderAuthority as never,
+              receiverAuthority: cfg.builderAuthority as never,
+            });
+            const sig = await sendAndConfirmIxs(rpc, builderSigner, [acceptIx], {
+              computeUnits: 150_000,
+              priorityMicroLamports: cfg.priorityMicroLamports,
+              version: 0,
+            });
+            signatures.push(sig);
+          } catch {
+            // No pending escrow request ready to claim
+          }
         }
-      } catch {
-        // Builder trader account may have zero collateral or not yet hold a snapshot
-      }
 
-      const withdrawThreshold = sweepNow
-        ? PHOENIX_WITHDRAW_FEE_MICRO_USDC + 100_000n // must strictly exceed 0.50 USDC withdraw fee
-        : cfg.sweepMinMicroUsdc > PHOENIX_WITHDRAW_FEE_MICRO_USDC
-          ? cfg.sweepMinMicroUsdc
-          : PHOENIX_WITHDRAW_FEE_MICRO_USDC + 1_000_000n;
-
-      if (phoenixCollateralMicroUsdc >= withdrawThreshold) {
-        withdrawnMicroUsdc = phoenixCollateralMicroUsdc;
-        if (!dryRun) {
-          const w = await phoenix.ixs.buildWithdrawIxs({
-            authority: cfg.builderAuthority as never,
+        try {
+          const snap = await phoenix.api.traders().getTraderStateSnapshot(cfg.builderAuthority as never, {
             traderPdaIndex: 0,
-            traderSubaccountIndex: 0,
-            amount: withdrawnMicroUsdc,
           });
-          const sig = await sendAndConfirmIxs(rpc, builderSigner, w.instructions, {
-            computeUnits: 250_000,
-            priorityMicroLamports: cfg.priorityMicroLamports,
-            version: 0,
-          });
-          signatures.push(sig);
+          const cross = snap.snapshot?.subaccounts?.find((s: { subaccountIndex?: number }) => s.subaccountIndex === 0);
+          const rawBal = Number((cross as { usdcBalance?: string | number; collateral?: string | number } | undefined)?.usdcBalance ?? 0);
+          if (Number.isFinite(rawBal) && rawBal > 0) {
+            phoenixCollateralMicroUsdc = BigInt(Math.floor(rawBal * 1_000_000));
+          }
+        } catch {
+          // Builder trader account may have zero collateral or not yet hold a snapshot
         }
+
+        const withdrawThreshold = sweepNow
+          ? PHOENIX_WITHDRAW_FEE_MICRO_USDC + 100_000n // must strictly exceed 0.50 USDC withdraw fee
+          : cfg.sweepMinMicroUsdc > PHOENIX_WITHDRAW_FEE_MICRO_USDC
+            ? cfg.sweepMinMicroUsdc
+            : PHOENIX_WITHDRAW_FEE_MICRO_USDC + 1_000_000n;
+
+        if (phoenixCollateralMicroUsdc >= withdrawThreshold) {
+          withdrawnMicroUsdc = phoenixCollateralMicroUsdc;
+          if (!dryRun) {
+            const w = await phoenix.ixs.buildWithdrawIxs({
+              authority: cfg.builderAuthority as never,
+              traderPdaIndex: 0,
+              traderSubaccountIndex: 0,
+              amount: withdrawnMicroUsdc,
+            });
+            const sig = await sendAndConfirmIxs(rpc, builderSigner, w.instructions, {
+              computeUnits: 250_000,
+              priorityMicroLamports: cfg.priorityMicroLamports,
+              version: 0,
+            });
+            signatures.push(sig);
+          }
+        }
+      } finally {
+        phoenix.dispose();
       }
-    } finally {
-      phoenix.dispose();
     }
 
     // Split any wallet USDC held by builder.json: 10% admin -> treasury, 90% buyback -> worker

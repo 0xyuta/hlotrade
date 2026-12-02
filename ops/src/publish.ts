@@ -1,8 +1,13 @@
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
 import type { Config } from "./config.js";
 import { R2 } from "./r2.js";
+
+const execFileAsync = promisify(execFile);
 
 export interface PutOpts {
   /** Edge/browser cache lifetime. Unset keeps the store's default. */
@@ -36,9 +41,41 @@ export class R2Publisher implements Publisher {
   }
 }
 
+/** Publishes directly to Cloudflare R2 using the authenticated `wrangler` CLI (no S3 keys needed). */
+export class WranglerR2Publisher implements Publisher {
+  constructor(private readonly bucket: string, private readonly prefix: string) {}
+  async put(path: string, body: string, contentType: string, opts: PutOpts = {}) {
+    const tmp = join(tmpdir(), `hlo-r2-${Date.now()}-${Math.random().toString(36).slice(2)}.bin`);
+    writeFileSync(tmp, body);
+    const args = [
+      "wrangler",
+      "r2",
+      "object",
+      "put",
+      `${this.bucket}/${this.prefix}${path}`,
+      "--file",
+      tmp,
+      "--content-type",
+      contentType,
+      "--remote",
+    ];
+    if (opts.maxAgeSeconds !== undefined) args.push("--cache-control", `public, max-age=${opts.maxAgeSeconds}`);
+    try {
+      await execFileAsync("npx", args, { maxBuffer: 4 * 1024 * 1024 });
+    } finally {
+      try {
+        unlinkSync(tmp);
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  }
+}
+
 export function makePublisher(cfg: Config): Publisher {
   const p = cfg.publish;
   if (p.kind === "r2") return new R2Publisher(new R2(p.creds), p.prefix);
+  if (p.kind === "wrangler") return new WranglerR2Publisher(p.bucket, p.prefix);
   return new LocalPublisher(p.dir);
 }
 

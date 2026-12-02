@@ -9,7 +9,8 @@ import type { RaydiumPoolConfig } from "./swap.js";
 
 export type PublishTarget =
   | { kind: "local"; dir: string }
-  | { kind: "r2"; creds: R2Creds; prefix: string };
+  | { kind: "r2"; creds: R2Creds; prefix: string }
+  | { kind: "wrangler"; bucket: string; prefix: string };
 
 export interface Config {
   cluster: SolanaCluster;
@@ -90,7 +91,19 @@ function parsePublish(env: Record<string, string | undefined>, cluster: SolanaCl
       prefix: prefix && !prefix.endsWith("/") ? `${prefix}/` : prefix,
     };
   }
-  throw new Error(`bad PUBLISH target "${raw}" (use local:<dir> or r2:<prefix>)`);
+  if (raw.startsWith("wrangler:")) {
+    const rest = raw.slice("wrangler:".length);
+    const slash = rest.indexOf("/");
+    const bucket = (slash === -1 ? rest : rest.slice(0, slash)).trim();
+    const prefixRaw = slash === -1 ? "" : rest.slice(slash + 1).trim();
+    if (!bucket) throw new Error(`bad PUBLISH wrangler target "${raw}"`);
+    return {
+      kind: "wrangler",
+      bucket,
+      prefix: prefixRaw && !prefixRaw.endsWith("/") ? `${prefixRaw}/` : prefixRaw,
+    };
+  }
+  throw new Error(`bad PUBLISH target "${raw}" (use local:<dir>, r2:<prefix>, or wrangler:<bucket>/<prefix>)`);
 }
 
 function parseRaydiumPool(env: Record<string, string | undefined>): RaydiumPoolConfig | undefined {
@@ -108,6 +121,7 @@ function parseRaydiumPool(env: Record<string, string | undefined>): RaydiumPoolC
     );
   }
   return {
+    programId: env.RAYDIUM_PROGRAM_ID?.trim() ? address(env.RAYDIUM_PROGRAM_ID.trim()) : undefined,
     poolState: address(poolState),
     ammConfig: address(ammConfig),
     token0Vault: address(token0Vault),
@@ -163,7 +177,12 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     builderKeypairPath: env.BUILDER_KEYPAIR_PATH?.trim() ? expandHome(env.BUILDER_KEYPAIR_PATH.trim()) : undefined,
     stateDir,
     publish: parsePublish(env, cluster),
-    jupiterApiUrl: env.JUPITER_API_URL?.trim() || "https://api.jup.ag/swap/v1",
+    jupiterApiUrl:
+      env.JUPITER_API_URL !== undefined
+        ? env.JUPITER_API_URL.trim() || undefined
+        : cluster === "mainnet-beta"
+          ? "https://api.jup.ag/swap/v1"
+          : undefined,
     jupiterApiKey: env.JUPITER_API_KEY?.trim() || undefined,
     raydiumPool: parseRaydiumPool(env),
     slippageBps,

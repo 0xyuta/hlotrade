@@ -13,6 +13,8 @@ export const RAYDIUM_SWAP_BASE_INPUT_DISC = sha256(new TextEncoder().encode("glo
 const FEE_DENOM = 1_000_000n;
 
 export interface RaydiumPoolConfig {
+  /** Defaults to mainnet Raydium CPMM; set to CPMDWBwJDtYax9qW7AyRuVC19Cc4L4Vcy4n2BHAbHkCW on Devnet. */
+  programId?: Address;
   poolState: Address;
   ammConfig: Address;
   token0Vault: Address;
@@ -102,7 +104,7 @@ export async function buildRaydiumCpmmSwapIx(args: {
   const inputVault = zeroForOne ? args.pool.token0Vault : args.pool.token1Vault;
   const outputVault = zeroForOne ? args.pool.token1Vault : args.pool.token0Vault;
   const outputMint = zeroForOne ? args.pool.token1Mint : args.pool.token0Mint;
-  const programId = args.programId ?? RAYDIUM_CPMM_PROGRAM_ID;
+  const programId = args.programId ?? args.pool.programId ?? RAYDIUM_CPMM_PROGRAM_ID;
   const authority = await findRaydiumCpmmAuthority(programId);
 
   return {

@@ -1,7 +1,13 @@
 import { decodeTrader, PHOENIX_PROGRAM_ADDRESS } from "@ellipsis-labs/rise";
 import { minuteOf, type Addr, type FeeRow } from "@hlo/calc";
 import { address, type Address } from "@solana/kit";
-import { parseFlightFillsFromTx, type ParsedFlightFill, type RawFlightTx } from "./flight-parser.js";
+import {
+  parseDevnetFillsFromTx,
+  parseFlightFillsFromTx,
+  type ParsedFlightFill,
+  type RawFlightTx,
+  type RawInstructionLike,
+} from "./flight-parser.js";
 import type { Store } from "./store.js";
 
 export interface IndexerState {
@@ -73,7 +79,7 @@ export function makeSolanaIndexerRpc(rpc: {
         } | null;
         transaction: {
           message: {
-            instructions: readonly { programId?: string; accounts?: readonly string[] }[];
+            instructions: readonly RawInstructionLike[];
           };
         };
       } | null;
@@ -120,6 +126,8 @@ export class FlightIndexer {
       launchTime: number;
       builderAuthority: Addr;
       builderTraderAccount: Address;
+      mode?: "flight" | "devnet";
+      usdcMint?: Address;
     },
   ) {
     this.state = store.readJson<IndexerState>("indexer-state", {
@@ -159,10 +167,17 @@ export class FlightIndexer {
    * Returns count of newly recorded fills (0 if duplicate, non-fill, or before `sealedNextMinute`).
    */
   async ingestTransaction(tx: RawFlightTx, sealedNextMinute: number): Promise<number> {
-    const fills = parseFlightFillsFromTx(tx, {
-      builderAuthority: this.opts.builderAuthority,
-      builderTraderAccount: this.opts.builderTraderAccount,
-    });
+    const fills =
+      this.opts.mode === "devnet" && this.opts.usdcMint
+        ? parseDevnetFillsFromTx(tx, {
+            builderAuthority: this.opts.builderAuthority,
+            builderUsdcAta: this.opts.builderTraderAccount,
+            usdcMint: this.opts.usdcMint,
+          })
+        : parseFlightFillsFromTx(tx, {
+            builderAuthority: this.opts.builderAuthority,
+            builderTraderAccount: this.opts.builderTraderAccount,
+          });
     let added = 0;
 
     for (const fill of fills) {

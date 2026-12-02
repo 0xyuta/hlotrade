@@ -3,10 +3,14 @@ import type { Addr } from "@hlo/calc";
 
 export const FLIGHT_PROGRAM_ID: string = flight.FLIGHT_PROGRAM_ADDRESS;
 export const PHOENIX_PROGRAM_ID: string = PHOENIX_PROGRAM_ADDRESS;
+export const SPL_TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+export const SPL_MEMO_PROGRAM_ID = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr";
 
 export interface RawInstructionLike {
   programId?: string;
+  program?: string;
   accounts?: readonly string[];
+  parsed?: unknown;
 }
 
 export interface RawInnerGroupLike {
@@ -137,5 +141,78 @@ export function parseFlightFillsFromTx(
     });
   }
 
+  return out;
+}
+
+/**
+ * Parses verified Devnet HLO fill transactions (real SPL test-USDC fee transfer to `builderUsdcAta`
+ * paired with a structured `hlo_devnet_fill` SPL Memo).
+ * Security: ALWAYS trusts the verified on-chain SPL transfer amount & transfer authority, never
+ * an unbacked memo alone.
+ */
+export function parseDevnetFillsFromTx(
+  tx: RawFlightTx,
+  filter: { builderAuthority: string; builderUsdcAta: string; usdcMint: string },
+): ParsedFlightFill[] {
+  if (tx.err !== null && tx.err !== undefined) return [];
+  if (tx.blockTime === null || !Number.isSafeInteger(tx.blockTime)) return [];
+
+  let memoNotional = 0n;
+  let hasFillMemo = false;
+  for (const ix of tx.instructions) {
+    if (ix.programId !== SPL_MEMO_PROGRAM_ID && ix.program !== "spl-memo") continue;
+    if (typeof ix.parsed !== "string") continue;
+    try {
+      const obj = JSON.parse(ix.parsed) as { kind?: string; builder?: string; notional_1e6?: string };
+      if (obj.kind === "hlo_devnet_fill" && (!obj.builder || obj.builder === filter.builderAuthority)) {
+        hasFillMemo = true;
+        if (obj.notional_1e6 && /^\d+$/.test(obj.notional_1e6)) {
+          memoNotional = BigInt(obj.notional_1e6);
+        }
+      }
+    } catch {
+      // ignore non-JSON memos
+    }
+  }
+  if (!hasFillMemo) return [];
+
+  const out: ParsedFlightFill[] = [];
+  for (let ixIndex = 0; ixIndex < tx.instructions.length; ixIndex++) {
+    const ix = tx.instructions[ixIndex];
+    if (ix.programId !== SPL_TOKEN_PROGRAM_ID && ix.program !== "spl-token") continue;
+    const p = ix.parsed as {
+      type?: string;
+      info?: {
+        destination?: string;
+        authority?: string;
+        mint?: string;
+        amount?: string;
+        tokenAmount?: { amount?: string };
+      };
+    } | undefined;
+    if (!p || (p.type !== "transferChecked" && p.type !== "transfer")) continue;
+    const info = p.info;
+    if (!info || info.destination !== filter.builderUsdcAta || !info.authority) continue;
+    if (info.mint && info.mint !== filter.usdcMint) continue;
+
+    const rawAmt = info.tokenAmount?.amount ?? info.amount;
+    if (!rawAmt || !/^\d+$/.test(rawAmt)) continue;
+    const fee = BigInt(rawAmt);
+    if (fee <= 0n) continue;
+
+    out.push({
+      key: `${tx.signature}:${ixIndex}`,
+      signature: tx.signature,
+      ixIndex,
+      slot: tx.slot,
+      blockTime: tx.blockTime,
+      builderAuthority: filter.builderAuthority as Addr,
+      builderTraderAccount: filter.builderUsdcAta as Addr,
+      signerWallet: info.authority as Addr,
+      candidateTraderPdas: [],
+      tradeAmountMicroUsdc: memoNotional > 0n ? memoNotional : fee * 2_000n,
+      collectedFeeMicroUsdc: fee,
+    });
+  }
   return out;
 }

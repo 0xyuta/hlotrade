@@ -2,7 +2,7 @@ import { getPhoenixTraderSubaccountAddress } from "@ellipsis-labs/rise";
 import { createSolanaRpc } from "@solana/kit";
 import { sendAlert } from "./alerts.js";
 import { loadConfig, loadKeypairSigner, parseCliFlags } from "./config.js";
-import { fetchGlobalConfig } from "./hlo-program.js";
+import { fetchGlobalConfig, findAta } from "./hlo-program.js";
 import { FlightIndexer, makeSolanaIndexerRpc, startFlightLogStream } from "./indexer.js";
 import { makePublisher } from "./publish.js";
 import { makeSolanaSeedRpc } from "./seed.js";
@@ -24,16 +24,21 @@ async function main() {
     : undefined;
 
   const onChain = await fetchGlobalConfig(rpc, cfg.programId);
-  const builderTraderAccount = await getPhoenixTraderSubaccountAddress({
-    authority: cfg.builderAuthority as never,
-    traderPdaIndex: 0,
-    subaccountIndex: 0,
-  });
+  const isDevnetMode = cfg.cluster !== "mainnet-beta";
+  const builderWatchAccount = isDevnetMode
+    ? await findAta(cfg.builderAuthority, cfg.usdcMint)
+    : await getPhoenixTraderSubaccountAddress({
+        authority: cfg.builderAuthority as never,
+        traderPdaIndex: 0,
+        subaccountIndex: 0,
+      });
 
   const indexer = new FlightIndexer(store, makeSolanaIndexerRpc(rpc as never), {
     launchTime: Number(onChain.launchTime),
     builderAuthority: cfg.builderAuthority,
-    builderTraderAccount,
+    builderTraderAccount: builderWatchAccount,
+    mode: isDevnetMode ? "devnet" : "flight",
+    usdcMint: cfg.usdcMint,
   });
 
   console.log(
@@ -89,7 +94,7 @@ async function main() {
 
   const stream = startFlightLogStream({
     wsUrl: cfg.wsUrl,
-    builderTraderAccount,
+    builderTraderAccount: builderWatchAccount,
     onSignature: (sig) => {
       void indexer.ingestSignature(sig, currentSealedMinute).catch((e) => {
         console.error(`ws ingest error: ${(e as Error).message}`);

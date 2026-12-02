@@ -110,7 +110,16 @@ export async function runCheckpointTick(args: {
   await indexer.pollNewFills(calc.nextMinute);
 
   const rows = indexer.rowsForRange(calc.nextMinute, latestCompletedMinute);
-  const startSlot = saved ? BigInt(saved.lastSeedSlot) : refSlot > 500n ? refSlot - 500n : 0n;
+  // If nobody holds points yet, skip getBlock lookups for empty pre-activity catch-up minutes
+  const skipQuietBeforeMinute =
+    calc.pointsTotal === 0n
+      ? rows.length > 0
+        ? rows[0].minute
+        : latestCompletedMinute
+      : undefined;
+  const activeSpan = latestCompletedMinute - (skipQuietBeforeMinute ?? calc.nextMinute) + 5;
+  const estSlotsBack = BigInt(Math.max(5, activeSpan)) * 200n;
+  const startSlot = saved ? BigInt(saved.lastSeedSlot) : refSlot > estSlotsBack ? refSlot - estSlotsBack : 0n;
 
   const seeds = await fetchMinuteSeeds(seedRpc, {
     launchTime,
@@ -118,6 +127,8 @@ export async function runCheckpointTick(args: {
     throughMinute: latestCompletedMinute,
     startSlot,
     refSlot,
+    skipQuietBeforeMinute,
+    odds,
   });
 
   // Fetch UserClaim PDAs for all wallets with prior or new earnings

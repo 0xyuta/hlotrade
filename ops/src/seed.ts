@@ -1,4 +1,4 @@
-import { blockhashToHex, MINUTE, type Seed } from "@hlo/calc";
+import { blockhashToHex, MINUTE, popsAt, type Hash32, type Seed } from "@hlo/calc";
 
 export interface BlockMeta {
   slot: bigint;
@@ -16,6 +16,27 @@ export interface SeedRpc {
  * Adapts a `@solana/kit` RPC client to `SeedRpc` using `transactionDetails: "none"` and
  * `rewards: false` to minimize RPC credit usage (Guardrail #3).
  */
+async function withRateLimitRetry<T>(fn: () => Promise<T>): Promise<T> {
+  let delay = 1_500;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      return await fn();
+    } catch (e: unknown) {
+      const ctx = (e as { context?: { statusCode?: number; headers?: Headers } })?.context;
+      const is429 = ctx?.statusCode === 429 || String(e).includes("429") || String(e).includes("Too Many Requests");
+      if (attempt < 5 && is429) {
+        const retryAfter = Number(ctx?.headers?.get?.("retry-after") ?? "");
+        const waitMs = Number.isFinite(retryAfter) && retryAfter > 0 ? (retryAfter + 1) * 1_000 : delay;
+        await new Promise((r) => setTimeout(r, waitMs));
+        delay = Math.min(delay * 2, 12_000);
+        continue;
+      }
+      throw e;
+    }
+  }
+  return fn();
+}
+
 export function makeSolanaSeedRpc(rpc: {
   getSlot(opts?: { commitment?: "confirmed" | "finalized" }): { send(): Promise<bigint> };
   getBlock(
@@ -37,14 +58,16 @@ export function makeSolanaSeedRpc(rpc: {
     getSlot: () => rpc.getSlot({ commitment: "confirmed" }).send(),
     async getBlockMeta(slot: bigint): Promise<BlockMeta | null> {
       try {
-        const b = await rpc
-          .getBlock(slot, {
-            transactionDetails: "none",
-            rewards: false,
-            maxSupportedTransactionVersion: 0,
-            commitment: "confirmed",
-          })
-          .send();
+        const b = await withRateLimitRetry(() =>
+          rpc
+            .getBlock(slot, {
+              transactionDetails: "none",
+              rewards: false,
+              maxSupportedTransactionVersion: 0,
+              commitment: "confirmed",
+            })
+            .send(),
+        );
         if (!b) return null;
         return {
           slot,
@@ -61,7 +84,9 @@ export function makeSolanaSeedRpc(rpc: {
       }
     },
     async getBlocksWithLimit(startSlot: bigint, limit: number): Promise<bigint[]> {
-      const list = await rpc.getBlocksWithLimit(startSlot, limit, { commitment: "confirmed" }).send();
+      const list = await withRateLimitRetry(() =>
+        rpc.getBlocksWithLimit(startSlot, limit, { commitment: "confirmed" }).send(),
+      );
       return [...list];
     },
   };
@@ -119,6 +144,23 @@ async function firstBlockAtOrAfter(
     return loBlock;
   }
 
+  // Narrow search window using Solana's ~0.4s slot cadence when catching up across many minutes
+  if (loBlock && loBlock.blockTime !== null && hi - lo > 300n) {
+    const dt = targetTime - loBlock.blockTime;
+    if (dt > 0) {
+      const est = loBlock.slot + BigInt(Math.ceil(dt * 2.8)) + 30n;
+      if (est < hi) {
+        const estBlock = await getAtOrAfter(est);
+        if (estBlock && (estBlock.blockTime ?? 0) >= targetTime) {
+          best = estBlock;
+          hi = estBlock.slot - 1n;
+        } else if (estBlock) {
+          lo = estBlock.slot + 1n;
+        }
+      }
+    }
+  }
+
   while (lo <= hi) {
     const mid = (lo + hi) >> 1n;
     const midBlock = await getAtOrAfter(mid);
@@ -139,9 +181,20 @@ async function firstBlockAtOrAfter(
   return best;
 }
 
+/** Finds a deterministic non-popping placeholder hash for empty pre-activity catch-up minutes (0 points). */
+function quietNonPoppingHash(minute: number, odds: number): Hash32 {
+  for (let i = 1; i <= 255; i++) {
+    const h = `0x${i.toString(16).padStart(64, "0")}` as Hash32;
+    if (odds <= 1 || !popsAt(h, minute, odds)) return h;
+  }
+  return `0x${"0".repeat(63)}1` as Hash32;
+}
+
 /**
  * Resolves deterministic minute seed blockhashes for minutes `[fromMinute..throughMinute]`.
  * Each minute's seed is the first produced Solana block with `blockTime >= launchTime + (m + 1) * 60`.
+ * When `skipQuietBeforeMinute` is set (zero points held before the first trade), skips redundant
+ * `getBlock` RPC calls for empty pre-activity catch-up minutes to avoid public RPC rate limits.
  */
 export async function fetchMinuteSeeds(
   rpc: SeedRpc,
@@ -151,11 +204,53 @@ export async function fetchMinuteSeeds(
     throughMinute: number;
     startSlot: bigint;
     refSlot: bigint;
+    skipQuietBeforeMinute?: number;
+    odds?: number;
   },
 ): Promise<Seed[]> {
   const cache = new Map<bigint, BlockMeta>();
   const seeds: Seed[] = [];
+  const activeStart =
+    args.skipQuietBeforeMinute !== undefined && args.skipQuietBeforeMinute > args.fromMinute
+      ? Math.min(args.skipQuietBeforeMinute, args.throughMinute)
+      : args.fromMinute;
+
   let cursorSlot = args.startSlot;
+  if (activeStart > args.fromMinute) {
+    // Anchor empty pre-activity minutes just before the first active minute's real block
+    const firstActiveBlock = await firstBlockAtOrAfter(
+      rpc,
+      args.startSlot,
+      args.refSlot,
+      args.launchTime + (activeStart + 1) * MINUTE,
+      cache,
+    );
+    const anchorSlot = firstActiveBlock.slot > 0n ? firstActiveBlock.slot - 1n : 0n;
+    for (let m = args.fromMinute; m < activeStart; m++) {
+      seeds.push({
+        minute: m,
+        block: anchorSlot,
+        hash: quietNonPoppingHash(m, args.odds ?? 60),
+      });
+    }
+    seeds.push({
+      minute: activeStart,
+      block: firstActiveBlock.slot,
+      hash: blockhashToHex(firstActiveBlock.blockhash),
+    });
+    cursorSlot = firstActiveBlock.slot;
+    for (let m = activeStart + 1; m <= args.throughMinute; m++) {
+      const targetTime = args.launchTime + (m + 1) * MINUTE;
+      const block = await firstBlockAtOrAfter(rpc, cursorSlot, args.refSlot, targetTime, cache);
+      seeds.push({
+        minute: m,
+        block: block.slot,
+        hash: blockhashToHex(block.blockhash),
+      });
+      cursorSlot = block.slot;
+    }
+    return seeds;
+  }
 
   for (let m = args.fromMinute; m <= args.throughMinute; m++) {
     const targetTime = args.launchTime + (m + 1) * MINUTE;
