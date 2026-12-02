@@ -26,9 +26,10 @@ describe("Solana app config & CSP", () => {
       expect(m.config.builderFeeBps).toBe(5);
       expect(m.config.popOdds).toBe(60);
       const srcs = connectSources(m.config);
+      expect(srcs).toContain("'self'");
       expect(srcs).toContain("https://perp-api.phoenix.trade");
       expect(srcs).toContain("wss://perp-api.phoenix.trade");
-      expect(srcs).toContain("https://api.jup.ag");
+      expect(m.config.jupiterApi).toBe("/api/jup");
       const csp = cspFor(m.config);
       expect(csp).toContain(`img-src 'self' data: ${COIN_ICONS_ORIGIN}`);
     }

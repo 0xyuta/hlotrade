@@ -1,0 +1,356 @@
+// @vitest-environment jsdom
+import { buildTree, parseTableCsv, splitClaim90_10, type Addr, type Hash32 } from "@hlo/calc";
+import {
+  address,
+  appendTransactionMessageInstructions,
+  compileTransaction,
+  createTransactionMessage,
+  getTransactionEncoder,
+  pipe,
+  setTransactionMessageFeePayer,
+  setTransactionMessageLifetimeUsingBlockhash,
+  type Blockhash,
+} from "@solana/kit";
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import mainnetJson from "../src/config/mainnet.json" with { type: "json" };
+import { ConfigProvider } from "../src/config/context";
+import { validateConfig, type AppConfig, type RaydiumPoolAppConfig } from "../src/config/validate";
+import { userBucket, verifyUserProof } from "../src/rewards/files";
+import { computeYoursView } from "../src/rewards/useRewards";
+import {
+  ASSOCIATED_TOKEN_PROGRAM_ID,
+  buildClaimIxs,
+  buildClaimStakingRewardsIxs,
+  buildUnstakeIxs,
+  previewPendingStakingRewards,
+  type HloOnChainState,
+} from "../src/solana/hloProgram";
+import {
+  buildRaydiumCpmmSwapIx,
+  quoteRaydiumCpmmMath,
+  quoteSwap,
+  RAYDIUM_CPMM_PROGRAM_ID,
+} from "../src/swap/client";
+import { BotsScreen } from "../src/ui/bots/BotsScreen";
+import { groupMinuteRows } from "../src/ui/explore/ExploreScreen";
+import { SwapScreen } from "../src/ui/swap/SwapScreen";
+import { TokenomicsScreen } from "../src/ui/tokenomics/TokenomicsScreen";
+import { SessionProvider } from "../src/wallet/session";
+import {
+  assertTxSizeWithinLimit,
+  buildComputeBudgetIxs,
+  CLAIM_CU,
+  SOLANA_MAX_TX_BYTES,
+} from "../src/wallet/tx";
+import { handleJupiterProxy } from "../worker/jupiter";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+const MAINNET_CFG = (() => {
+  const res = validateConfig(mainnetJson);
+  if (res.kind !== "ok") throw new Error(res.kind);
+  return res.config;
+})();
+
+const DEMO_USER = address("82miBhLkQhx7UCZeGTUa6japTF4Vji6UF7Xz81MJYxib");
+const POOL_FIXTURE: RaydiumPoolAppConfig = {
+  poolState: "FDLjEkpLLMRQTzyFcyQ5BbW5dB5SC1A2Uwh9LPPrhSg2",
+  ammConfig: "D4FPEruKEHrG5TenZ2mpDGEfu1iUvTiqBxvpU8HLBvC2",
+  token0Vault: "D82h7u758c3zkyx8LSQN6Sx7QRaf9GyK3skEP99eiGhe",
+  token1Vault: "3NgwrUGeyB2YHXZMAFezUS6A3jdQwBZLAtorYaozM515",
+  token0Mint: MAINNET_CFG.usdcMint,
+  token1Mint: MAINNET_CFG.hloMint,
+  observationState: "J4neU4GrwodjRAaLkrpct4kmmjCAU29rYG3Dc2prPGdE",
+  tradeFeeRate: 2500,
+};
+
+describe("Lean @solana/kit HLO program client + ATA safety + tx size", () => {
+  it("prepends idempotent HLO ATA creation on claim, unstake, and claim_staking_rewards when absent", async () => {
+    const pid = address(MAINNET_CFG.programId);
+    const mint = address(MAINNET_CFG.hloMint);
+    const proof: Hash32[] = Array.from({ length: 12 }, (_, i) =>
+      `0x${(i + 1).toString(16).padStart(64, "0")}` as Hash32,
+    );
+
+    const claimWithoutAta = await buildClaimIxs({
+      user: DEMO_USER,
+      entitlement: 5_000_000_000n,
+      proof,
+      programId: pid,
+      hloMint: mint,
+      hloAtaExists: false,
+    });
+    expect(claimWithoutAta).toHaveLength(2);
+    expect(claimWithoutAta[0].programAddress).toBe(ASSOCIATED_TOKEN_PROGRAM_ID);
+    expect(claimWithoutAta[0].data?.[0]).toBe(1); // CreateIdempotent
+    expect(claimWithoutAta[1].programAddress).toBe(pid);
+
+    const claimWithAta = await buildClaimIxs({
+      user: DEMO_USER,
+      entitlement: 5_000_000_000n,
+      proof,
+      programId: pid,
+      hloMint: mint,
+      hloAtaExists: true,
+    });
+    expect(claimWithAta).toHaveLength(1);
+
+    // Verify full compiled v0 tx (with compute budget + ATA create + 12-level proof) fits well under 1232 bytes
+    const fullIxs = [...buildComputeBudgetIxs(CLAIM_CU), ...claimWithoutAta];
+    const msg = pipe(
+      createTransactionMessage({ version: 0 }),
+      (tx) => setTransactionMessageFeePayer(DEMO_USER, tx),
+      (tx) =>
+        setTransactionMessageLifetimeUsingBlockhash(
+          { blockhash: "11111111111111111111111111111111" as Blockhash, lastValidBlockHeight: 100n },
+          tx,
+        ),
+      (tx) => appendTransactionMessageInstructions(fullIxs, tx),
+    );
+    const wire = new Uint8Array(getTransactionEncoder().encode(compileTransaction(msg)));
+    expect(wire.length).toBeLessThanOrEqual(SOLANA_MAX_TX_BYTES);
+    expect(() => assertTxSizeWithinLimit(wire)).not.toThrow();
+
+    const unstakeNoAta = await buildUnstakeIxs({
+      user: DEMO_USER,
+      amount: 1_000_000_000n,
+      programId: pid,
+      hloMint: mint,
+      hloAtaExists: false,
+    });
+    expect(unstakeNoAta[0].programAddress).toBe(ASSOCIATED_TOKEN_PROGRAM_ID);
+
+    const claimStakeNoAta = await buildClaimStakingRewardsIxs({
+      user: DEMO_USER,
+      programId: pid,
+      hloMint: mint,
+      hloAtaExists: false,
+    });
+    expect(claimStakeNoAta[0].programAddress).toBe(ASSOCIATED_TOKEN_PROGRAM_ID);
+  });
+
+  it("verifies Merkle proofs client-side and computes 90/10 refining accurately", () => {
+    const u1 = DEMO_USER as string as Addr;
+    const u2 = "3NgwrUGeyB2YHXZMAFezUS6A3jdQwBZLAtorYaozM515" as Addr;
+    const tree = buildTree(
+      new Map<Addr, bigint>([
+        [u1, 10_000_000_000n],
+        [u2, 2_500_000_000n],
+      ]),
+    );
+    const p1 = tree.proofs.get(u1)!;
+    expect(userBucket(u1)).toMatch(/^[0-9a-f]{2}$/);
+
+    const entry = {
+      entitlement: p1.entitlement.toString(),
+      fees: "500000",
+      mined: "8000000000",
+      fromVault: "2000000000",
+      refined: "0",
+      points: "500000",
+      proof: p1.proof,
+    };
+    expect(verifyUserProof(tree.root, u1, entry)).toBe(true);
+    expect(verifyUserProof(tree.root, u1, { ...entry, entitlement: "99999999999" })).toBe(false);
+
+    const chain: HloOnChainState = {
+      initialized: true,
+      configPda: DEMO_USER,
+      stakeVaultPda: DEMO_USER,
+      rewardVaultPda: DEMO_USER,
+      mintSupply: 10_000_000_000_000n,
+      userClaimed: 2_000_000_000n,
+      userStake: null,
+      hloBalance: 0n,
+      hloAtaExists: false,
+      usdcBalance: 0n,
+      usdcAtaExists: false,
+      config: {
+        authority: DEMO_USER,
+        poster: DEMO_USER,
+        treasury: DEMO_USER,
+        hloMint: address(MAINNET_CFG.hloMint),
+        stakeVault: DEMO_USER,
+        rewardVault: DEMO_USER,
+        launchTime: 1_700_000_000n,
+        hasSettled: true,
+        paused: false,
+        latestMinute: 42n,
+        latestSlot: 300_000_000n,
+        latestRoot: tree.root,
+        latestTotalEntitled: 12_500_000_000n,
+        totalClaimedGross: 2_000_000_000n,
+        totalPaid: 1_800_000_000n,
+        totalRefined: 200_000_000n,
+        totalBurned: 0n,
+        totalStaked: 0n,
+        accPerShare: 0n,
+        undrippedRewards: 0n,
+        rewardBalance: 0n,
+        lastDripTs: 1_700_000_000n,
+      },
+    };
+
+    const view = computeYoursView({ user: u1, chain, entry, fileRoot: tree.root });
+    expect(view.grossClaimable).toBe(8_000_000_000n);
+    const split = splitClaim90_10(8_000_000_000n);
+    expect(view.paid).toBe(split.paid);
+    expect(view.refined).toBe(split.refined);
+    expect(view.canClaim).toBe(true);
+  });
+
+  it("guards totalStaked === 0 in tail-drip staking preview and drips smoothly when staked", () => {
+    const empty = previewPendingStakingRewards(
+      {
+        totalStaked: 0n,
+        accPerShare: 0n,
+        undrippedRewards: 500_000_000_000n,
+        rewardBalance: 500_000_000_000n,
+        lastDripTs: 1_000n,
+      },
+      { user: DEMO_USER, staked: 0n, debt: 0n, owed: 0n },
+      1_000n + 86_400n,
+    );
+    expect(empty).toBe(0n);
+
+    const halfDay = previewPendingStakingRewards(
+      {
+        totalStaked: 100_000_000_000n,
+        accPerShare: 0n,
+        undrippedRewards: 500_000_000_000n,
+        rewardBalance: 500_000_000_000n,
+        lastDripTs: 1_000n,
+      },
+      { user: DEMO_USER, staked: 100_000_000_000n, debt: 0n, owed: 0n },
+      1_000n + 43_200n,
+    );
+    expect(halfDay).toBe(250_000_000_000n);
+  });
+});
+
+describe("Cloudflare Worker Jupiter proxy & browser Swap fallback", () => {
+  it("proxies /api/jup/quote and /api/jup/swap with server-side API key only", async () => {
+    const calls: { url: string; headers: HeadersInit | undefined; method?: string }[] = [];
+    const fakeFetch: typeof fetch = async (input, init) => {
+      calls.push({ url: String(input), headers: init?.headers, method: init?.method });
+      if (String(input).includes("/quote")) {
+        return new Response(JSON.stringify({ outAmount: "1000000000", otherAmountThreshold: "990000000" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ swapTransaction: "AQAAAA==" }), { status: 200 });
+    };
+
+    const qReq = new Request(
+      `https://sol.hlotrade.xyz/api/jup/quote?inputMint=${MAINNET_CFG.usdcMint}&outputMint=${MAINNET_CFG.hloMint}&amount=1000000&slippageBps=100`,
+    );
+    const qRes = await handleJupiterProxy(qReq, { JUPITER_API_KEY: "secret-server-key" }, fakeFetch);
+    expect(qRes.status).toBe(200);
+    expect((calls[0].headers as Record<string, string>)["x-api-key"]).toBe("secret-server-key");
+
+    const badReq = new Request("https://sol.hlotrade.xyz/api/jup/quote?inputMint=bad&outputMint=bad&amount=0");
+    expect((await handleJupiterProxy(badReq, {}, fakeFetch)).status).toBe(400);
+
+    const swapReq = new Request("https://sol.hlotrade.xyz/api/jup/swap", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ quoteResponse: { outAmount: "1000" }, userPublicKey: DEMO_USER }),
+    });
+    const sRes = await handleJupiterProxy(swapReq, { JUPITER_API_KEY: "secret-server-key" }, fakeFetch);
+    expect(sRes.status).toBe(200);
+    expect((calls[1].headers as Record<string, string>)["x-api-key"]).toBe("secret-server-key");
+  });
+
+  it("falls back from Jupiter proxy to direct Raydium CPMM with strict minOut", async () => {
+    const failFetch: typeof fetch = async () => new Response(JSON.stringify({ error: "No route" }), { status: 404 });
+
+    // Without raydiumPool configured -> clean unavailable fallback
+    const noPool = await quoteSwap({
+      config: MAINNET_CFG,
+      side: "buy",
+      amountIn: 5_000_000n,
+      slippageBps: 100,
+      fetchFn: failFetch,
+    });
+    expect(noPool.kind).toBe("unavailable");
+
+    // With raydiumPool configured -> automatic Raydium CPMM quote + 13-account ix
+    const cfgWithPool: AppConfig = { ...MAINNET_CFG, raydiumPool: POOL_FIXTURE };
+    const withPool = await quoteSwap({
+      config: cfgWithPool,
+      side: "buy",
+      amountIn: 5_000_000n, // 5 USDC
+      slippageBps: 100,
+      fetchFn: failFetch,
+      readReserves: async () => ({
+        inputReserve: 50_000_000n, // 50 USDC
+        outputReserve: 10_000_000_000_000n, // 10,000 HLO
+      }),
+    });
+    expect(withPool.kind).toBe("quote");
+    if (withPool.kind === "quote") {
+      expect(withPool.quote.venue).toBe("raydium-cpmm");
+      const math = quoteRaydiumCpmmMath({
+        amountIn: 5_000_000n,
+        inputReserve: 50_000_000n,
+        outputReserve: 10_000_000_000_000n,
+        tradeFeeRate: 2500n,
+        slippageBps: 100,
+      });
+      expect(withPool.quote.expectedOut).toBe(math.expectedOut);
+      expect(withPool.quote.minOut).toBe(math.minOut);
+
+      const ix = await buildRaydiumCpmmSwapIx({
+        payer: DEMO_USER,
+        pool: POOL_FIXTURE,
+        inputMint: address(MAINNET_CFG.usdcMint),
+        userInputAta: DEMO_USER,
+        userOutputAta: DEMO_USER,
+        amountIn: 5_000_000n,
+        minOut: withPool.quote.minOut,
+      });
+      expect(ix.programAddress).toBe(RAYDIUM_CPMM_PROGRAM_ID);
+      expect(ix.accounts).toHaveLength(13);
+      expect(ix.data).toHaveLength(24);
+    }
+  });
+});
+
+describe("Day 5 screens & Explore grouping", () => {
+  it("groups Explore CSV rows by minute descending and flags popped minutes", () => {
+    const csv = [
+      "minute,user,fee",
+      "10,3NgwrUGeyB2YHXZMAFezUS6A3jdQwBZLAtorYaozM515,250000",
+      `10,${DEMO_USER},500000`,
+      `11,${DEMO_USER},100000`,
+    ].join("\n");
+    const grouped = groupMinuteRows(parseTableCsv(csv), new Set([10]));
+    expect(grouped).toHaveLength(2);
+    expect(grouped[0].minute).toBe(11);
+    expect(grouped[0].popped).toBe(false);
+    expect(grouped[1].minute).toBe(10);
+    expect(grouped[1].popped).toBe(true);
+    expect(grouped[1].totalFee).toBe(750000n);
+  });
+
+  it("renders SwapScreen popup, TokenomicsScreen, and BotsScreen cleanly", () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value: [null, null] } }), { status: 200 }));
+
+    render(
+      <ConfigProvider value={MAINNET_CFG}>
+        <SessionProvider>
+          <SwapScreen />
+          <TokenomicsScreen />
+          <BotsScreen />
+        </SessionProvider>
+      </ConfigProvider>,
+    );
+
+    expect(screen.getByText(/Buy HLO/i)).toBeTruthy();
+    expect(screen.getByText(/HLO Tokenomics \(Solana\)/i)).toBeTruthy();
+    expect(screen.getByText(/Mine with your own Solana bot/i)).toBeTruthy();
+    expect(screen.getByText(/Download sample bot/i)).toBeTruthy();
+  });
+});
