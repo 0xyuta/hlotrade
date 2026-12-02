@@ -101,8 +101,8 @@ export async function runCheckpointTick(args: {
     return { settled: false, dryRun };
   }
 
-  // Bound per-tick catch-up span to 20 minutes so long restarts settle incrementally without RPC bursts
-  const throughMinute = Math.min(latestCompletedMinute, calc.nextMinute + 19);
+  // Bound per-tick catch-up span to 5 minutes so long restarts settle incrementally without RPC bursts
+  const throughMinute = Math.min(latestCompletedMinute, calc.nextMinute + 4);
 
   // Strict immutability guard (Guardrail #1): never re-settle an already-published minute
   if (throughMinute <= publishedThroughMinute) {
