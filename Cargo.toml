@@ -1,5 +1,5 @@
 [workspace]
-members = ["programs/hlo"]
+members = ["programs/hlo", "programs/bets"]
 resolver = "2"
 
 [profile.release]

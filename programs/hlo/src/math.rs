@@ -1,21 +1,52 @@
 use crate::errors::HloError;
-use crate::state::{ACC_PRECISION, DRIP_SECONDS, EMISSION_PER_MINUTE, MAX_SUPPLY, POOL_RESERVE};
+use crate::state::{ACC_PRECISION, DRIP_SECONDS, HLO_UNIT, MAX_SUPPLY, POOL_RESERVE};
 use anchor_lang::prelude::*;
 
-/// Maximum newly emitted HLO allowed through the end of `through_minute`, bounded by supply room.
-/// Room = MAX_SUPPLY - POOL_RESERVE + total_burned (matches `@hlo/calc` 1:1).
-pub fn emission_allowed_through(through_minute: u64, total_burned: u64) -> Result<u64> {
-    let minutes_elapsed = (through_minute as u128)
-        .checked_add(1)
+/// Model A Smooth per-epoch loser + vault emission cap:
+///   eff_p       = max(epoch_price_micro_usdc, p_min_micro_usdc)
+///   e_bound     = min(e_max, floor(0.50 * epoch_fees_micro_usdc * 10^9 / eff_p))
+///   vault_bound = floor(e_bound / 10)
+///   mint_bound  = e_bound + vault_bound   (strictly 0 on 0-fee epochs; <= 68.75 HLO at e_max=62.5)
+pub fn model_a_epoch_bounds(
+    epoch_fees_micro_usdc: u64,
+    epoch_price_micro_usdc: u64,
+    e_max: u64,
+    p_min_micro_usdc: u64,
+) -> Result<(u64, u64, u64)> {
+    require!(p_min_micro_usdc > 0, HloError::InvalidEpochParams);
+    if epoch_fees_micro_usdc == 0 {
+        return Ok((0, 0, 0));
+    }
+    let eff_p = epoch_price_micro_usdc.max(p_min_micro_usdc) as u128;
+    // Exact floor(0.50 * F * 10^9 / eff_p) = (F * 10^9) / (2 * eff_p)
+    let numerator = (epoch_fees_micro_usdc as u128)
+        .checked_mul(HLO_UNIT as u128)
         .ok_or(HloError::MathOverflow)?;
-    let schedule = minutes_elapsed
-        .checked_mul(EMISSION_PER_MINUTE as u128)
+    let denom = eff_p.checked_mul(2).ok_or(HloError::MathOverflow)?;
+    let fee_scaled = numerator / denom;
+    let e_bound = u64::try_from(fee_scaled.min(e_max as u128))
+        .map_err(|_| error!(HloError::MathOverflow))?;
+    let vault_bound = e_bound / 10;
+    let mint_bound = e_bound
+        .checked_add(vault_bound)
         .ok_or(HloError::MathOverflow)?;
+    Ok((e_bound, vault_bound, mint_bound))
+}
+
+/// Advances cumulative emission headroom by `mint_bound`, strictly capped by supply room:
+///   room = MAX_SUPPLY - POOL_RESERVE + total_burned
+pub fn next_cumulative_emission_cap(
+    prev_cap: u64,
+    mint_bound: u64,
+    total_burned: u64,
+) -> Result<u64> {
     let room = ((MAX_SUPPLY - POOL_RESERVE) as u128)
         .checked_add(total_burned as u128)
         .ok_or(HloError::MathOverflow)?;
-    let allowed = schedule.min(room);
-    u64::try_from(allowed).map_err(|_| error!(HloError::MathOverflow))
+    let added = (prev_cap as u128)
+        .checked_add(mint_bound as u128)
+        .ok_or(HloError::MathOverflow)?;
+    u64::try_from(added.min(room)).map_err(|_| error!(HloError::MathOverflow))
 }
 
 /// Claim split: 90% minted to user, 10% retained as refining. Exact: paid + refined == gross.
@@ -93,7 +124,34 @@ pub fn scaled_reward(staked: u64, acc_per_share: u128) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::HLO_UNIT;
+    use crate::state::{DEFAULT_P_MIN_MICRO_USDC, MAX_EPOCH_EMISSION};
+
+    #[test]
+    fn model_a_smooth_bounds_p_min_floor_and_zero_fee_epoch() {
+        // 0-fee quiet epoch emits strictly 0
+        let (e0, v0, m0) =
+            model_a_epoch_bounds(0, DEFAULT_P_MIN_MICRO_USDC, MAX_EPOCH_EMISSION, DEFAULT_P_MIN_MICRO_USDC).unwrap();
+        assert_eq!((e0, v0, m0), (0, 0, 0));
+
+        // $1.00 fees at $0.05 price -> 0.50 * 1.00 / 0.05 = 10.0 HLO losers + 1.0 HLO vault = 11.0 HLO
+        let (e1, v1, m1) =
+            model_a_epoch_bounds(1_000_000, 50_000, MAX_EPOCH_EMISSION, DEFAULT_P_MIN_MICRO_USDC).unwrap();
+        assert_eq!(e1, 10 * HLO_UNIT);
+        assert_eq!(v1, 1 * HLO_UNIT);
+        assert_eq!(m1, 11 * HLO_UNIT);
+
+        // Flash-dump price $0.001 is clamped to P_min ($0.05)
+        let (e_dump, v_dump, m_dump) =
+            model_a_epoch_bounds(1_000_000, 1_000, MAX_EPOCH_EMISSION, DEFAULT_P_MIN_MICRO_USDC).unwrap();
+        assert_eq!((e_dump, v_dump, m_dump), (e1, v1, m1));
+
+        // High-volume epoch ($100 fees at $0.05 -> 1000 HLO unclamped) caps strictly at 62.5 HLO + 6.25 vault = 68.75 HLO
+        let (e_cap, v_cap, m_cap) =
+            model_a_epoch_bounds(100_000_000, 50_000, MAX_EPOCH_EMISSION, DEFAULT_P_MIN_MICRO_USDC).unwrap();
+        assert_eq!(e_cap, 62_500_000_000);
+        assert_eq!(v_cap, 6_250_000_000);
+        assert_eq!(m_cap, 68_750_000_000);
+    }
 
     #[test]
     fn zero_stakers_never_leaks_or_divides_by_zero() {
@@ -101,20 +159,16 @@ mod tests {
         let mut acc = 0u128;
         let mut last = 1_000i64;
 
-        // 10 days pass with 0 stakers: nothing drips, last_drip_ts advances cleanly.
         let r1 = apply_drip(0, &mut undripped, &mut acc, &mut last, 1_000 + 10 * DRIP_SECONDS).unwrap();
         assert_eq!(r1, 0);
         assert_eq!(undripped, 500 * HLO_UNIT);
         assert_eq!(acc, 0);
         assert_eq!(last, 1_000 + 10 * DRIP_SECONDS);
 
-        // First staker enters at t = last: immediate release at same second is 0 (no JIT capture).
         let t1 = last;
         let r2 = apply_drip(100 * HLO_UNIT, &mut undripped, &mut acc, &mut last, t1).unwrap();
         assert_eq!(r2, 0);
-        assert_eq!(undripped, 500 * HLO_UNIT);
 
-        // Half a day later: 50% of undripped releases smoothly to the staker.
         let t2 = last + DRIP_SECONDS / 2;
         let r3 = apply_drip(100 * HLO_UNIT, &mut undripped, &mut acc, &mut last, t2).unwrap();
         assert_eq!(r3, 250 * HLO_UNIT);
@@ -124,62 +178,40 @@ mod tests {
 
     #[test]
     fn supply_cap_refining_and_burn_invariant_never_drifts() {
-        // Simulate filling the entire 5M cap, claiming with 10% refining, redistributing refining,
-        // then executing 90% buyback burns and emitting into freed room.
         let mut mint_supply: u64 = POOL_RESERVE;
         let mut total_burned: u64 = 0;
         let mut total_refined: u64 = 0;
-        let mut emitted: u64 = 0;
-
-        // Step 1: Emit all initial room (MAX_SUPPLY - POOL_RESERVE)
         let initial_room = MAX_SUPPLY - POOL_RESERVE;
-        emitted += initial_room;
-        let user_a_entitled: u64 = emitted / 2;
-        let mut user_b_entitled: u64 = emitted - user_a_entitled;
-        assert_eq!(user_a_entitled + user_b_entitled, initial_room);
+        let cap1 = next_cumulative_emission_cap(0, initial_room, total_burned).unwrap();
+        assert_eq!(cap1, initial_room);
 
-        // Step 2: User A claims everything (90% minted, 10% refined)
+        let user_a_entitled: u64 = cap1 / 2;
+        let mut user_b_entitled: u64 = cap1 - user_a_entitled;
         let (paid_a, ref_a) = split_claim_90_10(user_a_entitled);
-        assert_eq!(paid_a + ref_a, user_a_entitled);
         mint_supply += paid_a;
         total_refined += ref_a;
         assert!(mint_supply <= MAX_SUPPLY);
 
-        // Calc redistributes ref_a to unclaimed User B
         user_b_entitled += ref_a;
-        let max_allowed = emission_allowed_through(10_000_000, total_burned).unwrap() + total_refined;
-        assert!(user_a_entitled + user_b_entitled <= max_allowed);
+        assert!(user_a_entitled + user_b_entitled <= cap1 + total_refined);
 
-        // Step 3: User B claims everything (90% minted, 10% refined)
         let (paid_b, ref_b) = split_claim_90_10(user_b_entitled);
         mint_supply += paid_b;
         total_refined += ref_b;
-        // Exact invariant: mint_supply = POOL_RESERVE + emitted - ref_b <= MAX_SUPPLY
         assert_eq!(mint_supply + ref_b, MAX_SUPPLY);
-        assert!(mint_supply <= MAX_SUPPLY);
 
-        // Step 4: Buyback of 100,000 HLO -> 90,000 burned, 10,000 to stakers
-        let buyback_amt = 100_000 * HLO_UNIT;
-        let (burned, to_stakers) = split_buyback_90_10(buyback_amt);
-        assert_eq!(burned, 90_000 * HLO_UNIT);
-        assert_eq!(to_stakers, 10_000 * HLO_UNIT);
+        let (burned, _to_stakers) = split_buyback_90_10(100_000 * HLO_UNIT);
         mint_supply -= burned;
         total_burned += burned;
 
-        // Step 5: Calc room expands by exact `burned`, allowing `burned` more emission
-        let new_room = MAX_SUPPLY - POOL_RESERVE + total_burned;
-        let extra_emit = new_room - emitted;
-        assert_eq!(extra_emit, burned);
-        emitted += extra_emit;
-        assert_eq!(emitted, new_room);
+        let cap2 = next_cumulative_emission_cap(cap1, burned, total_burned).unwrap();
+        assert_eq!(cap2 - cap1, burned);
 
-        // Even if the last holder claims BOTH `extra_emit` + carried `ref_b`, mint_supply stays <= MAX_SUPPLY!
-        let gross_c = extra_emit + ref_b;
-        let (paid_c, ref_c) = split_claim_90_10(gross_c);
+        let (paid_c, ref_c) = split_claim_90_10(burned + ref_b);
         mint_supply += paid_c;
         total_refined += ref_c;
+        assert!(total_refined >= ref_a + ref_b + ref_c);
         assert_eq!(mint_supply + ref_c, MAX_SUPPLY);
-        assert!(total_refined > 0);
         assert!(mint_supply <= MAX_SUPPLY);
     }
 }

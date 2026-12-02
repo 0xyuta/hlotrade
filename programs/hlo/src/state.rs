@@ -2,13 +2,14 @@ use anchor_lang::prelude::*;
 
 pub const HLO_DECIMALS: u8 = 9;
 pub const HLO_UNIT: u64 = 1_000_000_000; // 10^9
-pub const MAX_SUPPLY: u64 = 5_000_000 * HLO_UNIT; // 5,000,000 HLO (5e15, fits cleanly in u64)
+pub const MAX_SUPPLY: u64 = 5_000_000 * HLO_UNIT; // 5,000,000 HLO hard SPL cap
 pub const POOL_RESERVE: u64 = 10_000 * HLO_UNIT; // 10,000 HLO initial pool seed
-pub const TRADER_PER_MINUTE: u64 = HLO_UNIT; // 1.0 HLO
-pub const VAULT_PER_MINUTE: u64 = HLO_UNIT / 10; // 0.1 HLO
-pub const EMISSION_PER_MINUTE: u64 = TRADER_PER_MINUTE + VAULT_PER_MINUTE; // 1.1 HLO
-pub const MINUTE_SECONDS: i64 = 60;
-pub const DRIP_SECONDS: i64 = 86_400; // 1 day tail-drip
+/// Model A Smooth ceiling: 62.5 HLO / epoch (= 1,500 HLO / day at 1h epochs).
+pub const MAX_EPOCH_EMISSION: u64 = 62_500_000_000;
+/// Default P_min floor: $0.05 in micro-USDC (matches 10,000 HLO + 500 USDC pool seed).
+pub const DEFAULT_P_MIN_MICRO_USDC: u64 = 50_000;
+pub const MIN_EPOCH_SECONDS: i64 = 60;
+pub const DRIP_SECONDS: i64 = 86_400; // 24h tail-drip to stakers
 pub const ACC_PRECISION: u128 = 1_000_000_000_000_000_000; // 1e18
 
 pub const CONFIG_SEED: &[u8] = b"config";
@@ -27,13 +28,17 @@ pub struct GlobalConfig {
     pub hlo_mint: Pubkey,
     pub stake_vault: Pubkey,
     pub reward_vault: Pubkey,
-    pub launch_time: i64,
+    pub epoch_launch_time: i64,
+    pub epoch_seconds: i64,
+    pub e_max: u64,
+    pub p_min_micro_usdc: u64,
     pub has_settled: bool,
     pub paused: bool,
-    pub latest_minute: u64,
+    pub latest_epoch: u64,
     pub latest_slot: u64,
     pub latest_root: [u8; 32],
     pub latest_total_entitled: u64,
+    pub cumulative_emission_cap: u64,
     pub total_claimed_gross: u64,
     pub total_paid: u64,
     pub total_refined: u64,

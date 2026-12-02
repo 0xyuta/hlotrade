@@ -6,10 +6,16 @@ resolution = true
 skip-lint = false
 
 [programs.localnet]
-hlo = "DWLhbQ761JnKRogV9fuRfJ9uv5tPBWTPp1k1xiH57SZ6"
+hlo = "7bWfaD7FxKHdpoCa3UrQieWufbSnAYo52AZyaoFXU7V6"
+bets = "BV3VGoncgGL7k48M9N4MnTSdx5wskMiR7Prsy8tsvTwK"
+
+[programs.devnet]
+hlo = "7bWfaD7FxKHdpoCa3UrQieWufbSnAYo52AZyaoFXU7V6"
+bets = "BV3VGoncgGL7k48M9N4MnTSdx5wskMiR7Prsy8tsvTwK"
 
 [programs.mainnet]
-hlo = "DWLhbQ761JnKRogV9fuRfJ9uv5tPBWTPp1k1xiH57SZ6"
+hlo = "7bWfaD7FxKHdpoCa3UrQieWufbSnAYo52AZyaoFXU7V6"
+bets = "BV3VGoncgGL7k48M9N4MnTSdx5wskMiR7Prsy8tsvTwK"
 
 [registry]
 url = "https://api.apr.dev"

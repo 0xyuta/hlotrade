@@ -14,18 +14,34 @@ use math::*;
 use merkle::verify_proof;
 use state::*;
 
-declare_id!("DWLhbQ761JnKRogV9fuRfJ9uv5tPBWTPp1k1xiH57SZ6");
+declare_id!("7bWfaD7FxKHdpoCa3UrQieWufbSnAYo52AZyaoFXU7V6");
 
 #[program]
 pub mod hlo {
     use super::*;
 
-    /// Initializes the global HLO state, creates the 9-decimal HLO SPL mint & vaults,
-    /// and mints POOL_RESERVE (10,000 HLO) to the treasury ATA for initial liquidity seeding.
-    /// Bound to the program's upgrade authority (`deployer.json`) so initialization cannot be front-run.
-    pub fn initialize(ctx: Context<Initialize>, launch_time: i64) -> Result<()> {
+    /// Initializes the global HLO epoch state, creates the 9-decimal 5M-cap SPL mint & vaults,
+    /// and mints POOL_RESERVE (10,000 HLO) to the treasury ATA for initial Raydium CPMM seeding.
+    /// Bound strictly to the program's upgrade authority (`deployer.json`).
+    pub fn initialize(
+        ctx: Context<Initialize>,
+        epoch_launch_time: i64,
+        epoch_seconds: i64,
+        e_max: u64,
+        p_min_micro_usdc: u64,
+    ) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
-        require!(launch_time > 0 && launch_time <= now, HloError::InvalidLaunchTime);
+        require!(
+            epoch_launch_time > 0 && epoch_launch_time <= now,
+            HloError::InvalidLaunchTime
+        );
+        require!(
+            epoch_seconds >= MIN_EPOCH_SECONDS
+                && e_max > 0
+                && e_max <= MAX_EPOCH_EMISSION
+                && p_min_micro_usdc > 0,
+            HloError::InvalidEpochParams
+        );
         require!(ctx.accounts.poster.key() != Pubkey::default(), HloError::ZeroPubkey);
         require!(ctx.accounts.treasury.key() != Pubkey::default(), HloError::ZeroPubkey);
 
@@ -36,13 +52,17 @@ pub mod hlo {
         config.hlo_mint = ctx.accounts.hlo_mint.key();
         config.stake_vault = ctx.accounts.stake_vault.key();
         config.reward_vault = ctx.accounts.reward_vault.key();
-        config.launch_time = launch_time;
+        config.epoch_launch_time = epoch_launch_time;
+        config.epoch_seconds = epoch_seconds;
+        config.e_max = e_max;
+        config.p_min_micro_usdc = p_min_micro_usdc;
         config.has_settled = false;
         config.paused = false;
-        config.latest_minute = 0;
+        config.latest_epoch = 0;
         config.latest_slot = 0;
         config.latest_root = [0u8; 32];
         config.latest_total_entitled = 0;
+        config.cumulative_emission_cap = 0;
         config.total_claimed_gross = 0;
         config.total_paid = 0;
         config.total_refined = 0;
@@ -78,28 +98,43 @@ pub mod hlo {
             poster: ctx.accounts.poster.key(),
             treasury: ctx.accounts.treasury.key(),
             hlo_mint: ctx.accounts.hlo_mint.key(),
-            launch_time,
+            epoch_launch_time,
+            epoch_seconds,
+            e_max,
+            p_min_micro_usdc,
             pool_reserve: POOL_RESERVE,
         });
 
         Ok(())
     }
 
-    /// Publishes a new cumulative Merkle checkpoint on-chain.
-    /// Enforces strictly monotonic `through_minute`, monotonic `ref_slot` and `total_entitled`,
-    /// minute completion, and the emission schedule + refining ceiling.
-    pub fn settle_checkpoint(
-        ctx: Context<SettleCheckpoint>,
-        through_minute: u64,
+    /// Settles exactly ONE completed epoch under Model A Smooth bounds:
+    /// - First call enforces `through_epoch == 0` (`!has_settled`).
+    /// - Subsequent calls strictly enforce `through_epoch == latest_epoch + 1` (preventing quiet + viral batching).
+    /// - Enforces `epoch_launch_time + (through_epoch + 1) * epoch_seconds <= now`.
+    /// - Enforces `e_bound = min(e_max, floor(0.50 * F * 10^9 / max(P, P_min)))` and `vault_bound = floor(e_bound / 10)`.
+    pub fn settle_epoch_checkpoint(
+        ctx: Context<SettleEpochCheckpoint>,
+        through_epoch: u64,
         ref_slot: u64,
         root: [u8; 32],
         total_entitled: u64,
+        epoch_fees_micro_usdc: u64,
+        epoch_price_micro_usdc: u64,
     ) -> Result<()> {
         let config = &mut ctx.accounts.config;
         require!(!config.paused, HloError::IsPaused);
-        if config.has_settled {
-            require!(through_minute > config.latest_minute, HloError::MinuteNotNewer);
+
+        if !config.has_settled {
+            require!(through_epoch == 0, HloError::InvalidEpochSequence);
+        } else {
+            let expected = config
+                .latest_epoch
+                .checked_add(1)
+                .ok_or(HloError::MathOverflow)?;
+            require!(through_epoch == expected, HloError::InvalidEpochSequence);
         }
+
         require!(ref_slot >= config.latest_slot, HloError::SlotRegressed);
         require!(root != [0u8; 32], HloError::ZeroRoot);
         require!(
@@ -108,43 +143,59 @@ pub mod hlo {
         );
 
         let now = Clock::get()?.unix_timestamp;
-        let minute_end = config
-            .launch_time
+        let epoch_end = config
+            .epoch_launch_time
             .checked_add(
                 i64::try_from(
-                    (through_minute as u128 + 1)
-                        .checked_mul(MINUTE_SECONDS as u128)
+                    (through_epoch as u128 + 1)
+                        .checked_mul(config.epoch_seconds as u128)
                         .ok_or(HloError::MathOverflow)?,
                 )
                 .map_err(|_| error!(HloError::MathOverflow))?,
             )
             .ok_or(HloError::MathOverflow)?;
-        require!(minute_end <= now, HloError::MinuteNotOver);
+        require!(epoch_end <= now, HloError::EpochNotOver);
 
-        let schedule_cap = emission_allowed_through(through_minute, config.total_burned)?;
-        let max_allowed = schedule_cap
+        let (e_bound, vault_bound, mint_bound) = model_a_epoch_bounds(
+            epoch_fees_micro_usdc,
+            epoch_price_micro_usdc,
+            config.e_max,
+            config.p_min_micro_usdc,
+        )?;
+        let next_cap = next_cumulative_emission_cap(
+            config.cumulative_emission_cap,
+            mint_bound,
+            config.total_burned,
+        )?;
+        let max_allowed = next_cap
             .checked_add(config.total_refined)
             .ok_or(HloError::MathOverflow)?;
         require!(total_entitled <= max_allowed, HloError::OverSchedule);
 
         config.has_settled = true;
-        config.latest_minute = through_minute;
+        config.latest_epoch = through_epoch;
         config.latest_slot = ref_slot;
         config.latest_root = root;
         config.latest_total_entitled = total_entitled;
+        config.cumulative_emission_cap = next_cap;
 
-        emit!(CheckpointSettledEvent {
-            through_minute,
+        emit!(EpochCheckpointSettledEvent {
+            through_epoch,
             ref_slot,
             root,
             total_entitled,
+            epoch_fees_micro_usdc,
+            epoch_price_micro_usdc,
+            e_bound,
+            vault_bound,
+            cumulative_emission_cap: next_cap,
         });
 
         Ok(())
     }
 
-    /// Claims cumulative HLO rewards against the latest settled Merkle root.
-    /// Mints 90% to the user's ATA and records 10% refining for unclaimed holders.
+    /// Claims cumulative loser HLO rewards against the latest settled Merkle root.
+    /// Mints 90% to the user's ATA and records 10% refining for remaining unclaimed holders.
     pub fn claim(ctx: Context<Claim>, entitlement: u64, proof: Vec<[u8; 32]>) -> Result<()> {
         let config = &mut ctx.accounts.config;
         require!(!config.paused, HloError::IsPaused);
@@ -195,7 +246,7 @@ pub mod hlo {
             .checked_add(refined)
             .ok_or(HloError::MathOverflow)?;
 
-        let through_minute = config.latest_minute;
+        let through_epoch = config.latest_epoch;
         let config_bump = config.bump;
 
         if paid > 0 {
@@ -216,7 +267,7 @@ pub mod hlo {
 
         emit!(ClaimedEvent {
             user: user_key,
-            through_minute,
+            through_epoch,
             claimed_total: entitlement,
             paid,
             refined,
@@ -225,7 +276,7 @@ pub mod hlo {
         Ok(())
     }
 
-    /// Stakes HLO into the stake vault to earn the stakers' 10% share of buyback HLO.
+    /// Stakes HLO into the stake vault to earn the stakers' 10% share of buyback HLO (no lock).
     pub fn stake(ctx: Context<StakeAction>, amount: u64) -> Result<()> {
         require!(amount > 0, HloError::ZeroAmount);
         let now = Clock::get()?.unix_timestamp;
@@ -364,8 +415,9 @@ pub mod hlo {
         Ok(())
     }
 
-    /// Processes bought-back HLO: burns 90% via SPL burn (expanding emission supply room)
-    /// and transfers 10% into the staking reward vault as undripped rewards.
+    /// Processes bought-back HLO from Bucket 1 (hourly USDC fee buyback cron):
+    /// burns 90% permanently via SPL burn (expanding emission supply room) and transfers 10%
+    /// into the staking reward vault as undripped 24h tail-drip rewards.
     pub fn record_buyback(ctx: Context<RecordBuyback>, amount: u64) -> Result<()> {
         require!(amount > 0, HloError::ZeroAmount);
         let now = Clock::get()?.unix_timestamp;
@@ -534,7 +586,7 @@ pub struct Initialize<'info> {
 }
 
 #[derive(Accounts)]
-pub struct SettleCheckpoint<'info> {
+pub struct SettleEpochCheckpoint<'info> {
     pub poster: Signer<'info>,
 
     #[account(

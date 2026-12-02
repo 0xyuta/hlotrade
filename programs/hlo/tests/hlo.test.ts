@@ -21,15 +21,11 @@ import {
   type KeyPairSigner,
 } from "@solana/kit";
 import {
-  applyCheckpoint,
   buildTree,
-  bytesToHex32,
   hex32ToBytes,
   HLO,
   MAX_SUPPLY,
-  newCalcState,
   POOL_RESERVE,
-  popsAt,
   splitBuyback90_10,
   splitClaim90_10,
   type Addr,
@@ -41,16 +37,18 @@ import {
   buildRecordBuybackIx,
   buildSetPausedIx,
   buildSetPosterIx,
-  buildSettleCheckpointIx,
+  buildSettleEpochCheckpointIx,
   buildStakeIx,
   buildUnstakeIx,
   decodeGlobalConfig,
+  DEFAULT_P_MIN_MICRO_USDC,
   findAta,
   findConfigPda,
   findMintPda,
   findRewardVaultPda,
   findStakeVaultPda,
   HLO_PROGRAM_ID,
+  MAX_EPOCH_EMISSION,
 } from "./hlo-client.js";
 
 const RPC_PORT = 18899;
@@ -119,7 +117,9 @@ async function sendIxs(
     await new Promise((r) => setTimeout(r, 150));
   }
   const sim = await rpc.simulateTransaction(wire, { encoding: "base64", sigVerify: true }).send();
-  throw new Error(`tx confirmation timed out: ${sig}, sim=${JSON.stringify(sim.value.err)}, logs=${JSON.stringify(sim.value.logs)}`);
+  throw new Error(
+    `tx confirmation timed out: ${sig}, sim=${JSON.stringify(sim.value.err)}, logs=${JSON.stringify(sim.value.logs)}`,
+  );
 }
 
 async function expectTxFail(
@@ -154,17 +154,7 @@ async function readConfig(rpc: ReturnType<typeof createSolanaRpc>) {
   return decodeGlobalConfig(new Uint8Array(Buffer.from(info.value.data[0], "base64")));
 }
 
-function seedHash(minute: number, odds: number, wantPop: boolean) {
-  const buf = new Uint8Array(32);
-  for (let i = 1; ; i++) {
-    buf[31] = i & 0xff;
-    buf[30] = (i >>> 8) & 0xff;
-    const h = bytesToHex32(buf);
-    if (popsAt(h, minute, odds) === wantPop) return h;
-  }
-}
-
-test("HLO Solana program end-to-end with @hlo/calc", async () => {
+test("HLO Model A Smooth epoch program end-to-end on localnet", async () => {
   const tmpDir = mkdtempSync(path.join(tmpdir(), "hlo-sol-test-"));
   const ledgerDir = path.join(tmpDir, "ledger");
   const deployer = await generateKeyPairSigner();
@@ -213,7 +203,9 @@ test("HLO Solana program end-to-end with @hlo/calc", async () => {
     ]);
 
     const nowSec = BigInt(Math.floor(Date.now() / 1000));
-    const launchTime = nowSec - 600n; // 10 completed minutes for fast testing
+    // 5 completed 60-second epochs (0, 1, 2, 3, 4); epoch 5 is in the future
+    const epochSeconds = 60n;
+    const epochLaunchTime = nowSec - 310n;
 
     // 1. Front-run protection: attacker cannot call initialize
     await expectTxFail(
@@ -224,7 +216,8 @@ test("HLO Solana program end-to-end with @hlo/calc", async () => {
           authority: attacker.address,
           poster: poster.address,
           treasury: treasury.address,
-          launchTime,
+          epochLaunchTime,
+          epochSeconds,
         }),
       ],
       "attacker initialize must fail",
@@ -236,7 +229,10 @@ test("HLO Solana program end-to-end with @hlo/calc", async () => {
         authority: deployer.address,
         poster: poster.address,
         treasury: treasury.address,
-        launchTime,
+        epochLaunchTime,
+        epochSeconds,
+        eMax: MAX_EPOCH_EMISSION,
+        pMinMicroUsdc: DEFAULT_P_MIN_MICRO_USDC,
       }),
     ]);
 
@@ -245,111 +241,181 @@ test("HLO Solana program end-to-end with @hlo/calc", async () => {
     assert.equal(await tokenBalance(rpc, treasuryAta), POOL_RESERVE);
     assert.equal(await mintSupply(rpc, hloMint), POOL_RESERVE);
 
-    // 2. Run @hlo/calc for minute 0 (alice 3000, bob 1000 micro-USDC fees) with a vault pop!
-    const calc = newCalcState(Number(launchTime), 60);
-    const r0 = applyCheckpoint(calc, {
-      throughMinute: 0,
-      refBlock: 10n,
-      rows: [
-        { minute: 0, user: alice.address as Addr, fee: 300_000n },
-        { minute: 0, user: bob.address as Addr, fee: 100_000n },
+    let cfg = await readConfig(rpc);
+    assert.equal(cfg.epochSeconds, epochSeconds);
+    assert.equal(cfg.eMax, MAX_EPOCH_EMISSION);
+    assert.equal(cfg.pMinMicroUsdc, DEFAULT_P_MIN_MICRO_USDC);
+    assert.equal(cfg.hasSettled, false);
+    assert.equal(cfg.cumulativeEmissionCap, 0n);
+
+    // 2. Strict Epoch 0 sequence: cannot start at through_epoch == 1
+    const dummyRoot = new Uint8Array(32).fill(1);
+    await expectTxFail(
+      rpc,
+      poster,
+      [
+        await buildSettleEpochCheckpointIx({
+          poster: poster.address,
+          throughEpoch: 1n,
+          refSlot: 10n,
+          root: dummyRoot,
+          totalEntitled: 0n,
+          epochFeesMicroUsdc: 0n,
+          epochPriceMicroUsdc: 50_000n,
+        }),
       ],
-      seeds: [{ minute: 0, block: 10n, hash: seedHash(0, 60, true) }],
-      burned: 0n,
-      refined: 0n,
-      claimed: new Map(),
-      minimum: { fromMinute: 0, units: 100_000n },
-      quietFrom: 0,
-    });
-    const tree0 = buildTree(r0.entitlements);
+      "first settlement must be through_epoch == 0",
+    );
 
     // Non-poster cannot settle
     await expectTxFail(
       rpc,
       attacker,
       [
-        await buildSettleCheckpointIx({
+        await buildSettleEpochCheckpointIx({
           poster: attacker.address,
-          throughMinute: 0n,
+          throughEpoch: 0n,
           refSlot: 10n,
-          root: hex32ToBytes(tree0.root),
-          totalEntitled: r0.totalEntitled,
+          root: dummyRoot,
+          totalEntitled: 0n,
+          epochFeesMicroUsdc: 0n,
+          epochPriceMicroUsdc: 50_000n,
         }),
       ],
       "non-poster settle must fail",
     );
 
-    // Future minute cannot settle
+    // 0-fee Epoch 0 must strictly reject any positive entitlement (OverSchedule)
     await expectTxFail(
       rpc,
       poster,
       [
-        await buildSettleCheckpointIx({
+        await buildSettleEpochCheckpointIx({
           poster: poster.address,
-          throughMinute: 999n,
+          throughEpoch: 0n,
           refSlot: 10n,
-          root: hex32ToBytes(tree0.root),
-          totalEntitled: r0.totalEntitled,
+          root: dummyRoot,
+          totalEntitled: 1n,
+          epochFeesMicroUsdc: 0n,
+          epochPriceMicroUsdc: 50_000n,
         }),
       ],
-      "future minute must fail",
+      "0-fee epoch cannot mint > 0 HLO",
     );
 
-    // Valid minute 0 settlement
+    // Valid quiet Epoch 0 settlement (0 fees -> 0 minted)
     await sendIxs(rpc, poster, [
-      await buildSettleCheckpointIx({
+      await buildSettleEpochCheckpointIx({
         poster: poster.address,
-        throughMinute: 0n,
+        throughEpoch: 0n,
         refSlot: 10n,
-        root: hex32ToBytes(tree0.root),
-        totalEntitled: r0.totalEntitled,
+        root: dummyRoot,
+        totalEntitled: 0n,
+        epochFeesMicroUsdc: 0n,
+        epochPriceMicroUsdc: 50_000n,
       }),
     ]);
 
-    // Guardrail 2: monotonic minute & total_entitled enforcement
+    cfg = await readConfig(rpc);
+    assert.equal(cfg.hasSettled, true);
+    assert.equal(cfg.latestEpoch, 0n);
+    assert.equal(cfg.cumulativeEmissionCap, 0n);
+
+    // 3. Epoch 1: $1.00 fees at flash-dump price $0.001 -> clamped to P_min ($0.05) -> 10 HLO losers + 1 HLO vault = 11 HLO
+    const aliceEnt1 = 8n * HLO;
+    const bobEnt1 = 3n * HLO; // includes 1 HLO vault pop
+    const totalEnt1 = aliceEnt1 + bobEnt1; // exact 11 HLO bound!
+    const tree1 = buildTree(
+      new Map<Addr, bigint>([
+        [alice.address as Addr, aliceEnt1],
+        [bob.address as Addr, bobEnt1],
+      ]),
+    );
+
+    // Skipping Epoch 1 to Epoch 2 must fail
     await expectTxFail(
       rpc,
       poster,
       [
-        await buildSettleCheckpointIx({
+        await buildSettleEpochCheckpointIx({
           poster: poster.address,
-          throughMinute: 0n,
-          refSlot: 11n,
-          root: hex32ToBytes(tree0.root),
-          totalEntitled: r0.totalEntitled,
+          throughEpoch: 2n,
+          refSlot: 20n,
+          root: hex32ToBytes(tree1.root),
+          totalEntitled: totalEnt1,
+          epochFeesMicroUsdc: 1_000_000n,
+          epochPriceMicroUsdc: 1_000n,
         }),
       ],
-      "non-monotonic minute must fail",
+      "skipping epoch 1 must fail",
     );
 
+    // Exceeding Model A Smooth bound (even by 1 atomic unit at flash-dump price) must fail
     await expectTxFail(
       rpc,
       poster,
       [
-        await buildSettleCheckpointIx({
+        await buildSettleEpochCheckpointIx({
           poster: poster.address,
-          throughMinute: 1n,
-          refSlot: 11n,
-          root: hex32ToBytes(tree0.root),
-          totalEntitled: r0.totalEntitled - 1n,
+          throughEpoch: 1n,
+          refSlot: 20n,
+          root: hex32ToBytes(tree1.root),
+          totalEntitled: totalEnt1 + 1n,
+          epochFeesMicroUsdc: 1_000_000n,
+          epochPriceMicroUsdc: 1_000n, // $0.001 flash-dump clamped to $0.05 P_min
         }),
       ],
-      "decreasing total_entitled must fail",
+      "exceeding Model A Smooth P_min clamped bound must fail",
     );
 
-    // 3. Alice claims with real @hlo/calc domain-separated SHA-256 Merkle proof (90% paid, 10% refined)
-    const aliceEntry = tree0.proofs.get(alice.address as Addr)!;
-    const aliceProofBytes = aliceEntry.proof.map(hex32ToBytes);
+    // Exact bound succeeds
+    await sendIxs(rpc, poster, [
+      await buildSettleEpochCheckpointIx({
+        poster: poster.address,
+        throughEpoch: 1n,
+        refSlot: 20n,
+        root: hex32ToBytes(tree1.root),
+        totalEntitled: totalEnt1,
+        epochFeesMicroUsdc: 1_000_000n,
+        epochPriceMicroUsdc: 1_000n,
+      }),
+    ]);
 
-    // Tampered entitlement rejected
+    cfg = await readConfig(rpc);
+    assert.equal(cfg.latestEpoch, 1n);
+    assert.equal(cfg.cumulativeEmissionCap, 11n * HLO);
+    assert.equal(cfg.latestTotalEntitled, 11n * HLO);
+
+    // Re-settling Epoch 1 must fail
+    await expectTxFail(
+      rpc,
+      poster,
+      [
+        await buildSettleEpochCheckpointIx({
+          poster: poster.address,
+          throughEpoch: 1n,
+          refSlot: 21n,
+          root: hex32ToBytes(tree1.root),
+          totalEntitled: totalEnt1,
+          epochFeesMicroUsdc: 1_000_000n,
+          epochPriceMicroUsdc: 50_000n,
+        }),
+      ],
+      "re-settling epoch 1 must fail",
+    );
+
+    // 4. Alice claims with domain-separated SHA-256 Merkle proof (90% paid, 10% refined)
+    const aliceEntry1 = tree1.proofs.get(alice.address as Addr)!;
+    const aliceProof1 = aliceEntry1.proof.map(hex32ToBytes);
+
     await expectTxFail(
       rpc,
       alice,
       [
         await buildClaimIx({
           user: alice.address,
-          entitlement: aliceEntry.entitlement + 1n,
-          proof: aliceProofBytes,
+          entitlement: aliceEntry1.entitlement + 1n,
+          proof: aliceProof1,
         }),
       ],
       "tampered claim entitlement must fail",
@@ -358,16 +424,16 @@ test("HLO Solana program end-to-end with @hlo/calc", async () => {
     await sendIxs(rpc, alice, [
       await buildClaimIx({
         user: alice.address,
-        entitlement: aliceEntry.entitlement,
-        proof: aliceProofBytes,
+        entitlement: aliceEntry1.entitlement,
+        proof: aliceProof1,
       }),
     ]);
 
-    const aliceSplit = splitClaim90_10(aliceEntry.entitlement);
+    const aliceSplit = splitClaim90_10(aliceEnt1);
     const aliceAta = await findAta(alice.address, hloMint);
     assert.equal(await tokenBalance(rpc, aliceAta), aliceSplit.paid);
 
-    let cfg = await readConfig(rpc);
+    cfg = await readConfig(rpc);
     assert.equal(cfg.totalRefined, aliceSplit.refined);
     assert.equal(cfg.totalPaid, aliceSplit.paid);
     assert.equal(await mintSupply(rpc, hloMint), POOL_RESERVE + aliceSplit.paid);
@@ -379,52 +445,75 @@ test("HLO Solana program end-to-end with @hlo/calc", async () => {
       [
         await buildClaimIx({
           user: alice.address,
-          entitlement: aliceEntry.entitlement,
-          proof: aliceProofBytes,
+          entitlement: aliceEntry1.entitlement,
+          proof: aliceProof1,
         }),
       ],
       "double claim must fail",
     );
 
-    // 4. Minute 1 feeds Alice's 10% refining to unclaimed Bob, settles, and Bob claims
-    const r1 = applyCheckpoint(calc, {
-      throughMinute: 1,
-      refBlock: 20n,
-      rows: [], // quiet minute: 0 trader HLO, 0.1 HLO vault, plus Alice's refining -> Bob
-      seeds: [{ minute: 1, block: 20n, hash: seedHash(1, 60, false) }],
-      burned: cfg.totalBurned,
-      refined: cfg.totalRefined,
-      claimed: new Map([[alice.address as Addr, aliceEntry.entitlement]]),
-      minimum: { fromMinute: 0, units: 100_000n },
-      quietFrom: 0,
-    });
-    const tree1 = buildTree(r1.entitlements);
+    // 5. Epoch 2: viral epoch ($500 fees at $0.05 -> unclamped 5,000 HLO) strictly caps at E_max=62.5 + 6.25 vault = 68.75 HLO
+    // Also carries forward Alice's 10% refining (0.8 HLO) to Bob!
+    const viralBound = 68_750_000_000n;
+    const bobEnt2 = bobEnt1 + viralBound + aliceSplit.refined;
+    const totalEnt2 = aliceEnt1 + bobEnt2; // == 11 + 68.75 + 0.8 = cumulativeCap(79.75) + totalRefined(0.8)
+    const tree2 = buildTree(
+      new Map<Addr, bigint>([
+        [alice.address as Addr, aliceEnt1],
+        [bob.address as Addr, bobEnt2],
+      ]),
+    );
+
+    // Even +1 above E_max + vault_bound + total_refined must fail
+    await expectTxFail(
+      rpc,
+      poster,
+      [
+        await buildSettleEpochCheckpointIx({
+          poster: poster.address,
+          throughEpoch: 2n,
+          refSlot: 30n,
+          root: hex32ToBytes(tree2.root),
+          totalEntitled: totalEnt2 + 1n,
+          epochFeesMicroUsdc: 500_000_000n,
+          epochPriceMicroUsdc: 50_000n,
+        }),
+      ],
+      "exceeding E_max viral cap must fail",
+    );
+
     await sendIxs(rpc, poster, [
-      await buildSettleCheckpointIx({
+      await buildSettleEpochCheckpointIx({
         poster: poster.address,
-        throughMinute: 1n,
-        refSlot: 20n,
-        root: hex32ToBytes(tree1.root),
-        totalEntitled: r1.totalEntitled,
+        throughEpoch: 2n,
+        refSlot: 30n,
+        root: hex32ToBytes(tree2.root),
+        totalEntitled: totalEnt2,
+        epochFeesMicroUsdc: 500_000_000n,
+        epochPriceMicroUsdc: 50_000n,
       }),
     ]);
 
-    const bobEntry = tree1.proofs.get(bob.address as Addr)!;
-    assert.equal(bobEntry.entitlement, r0.entitlements.get(bob.address as Addr)! + aliceSplit.refined);
+    cfg = await readConfig(rpc);
+    assert.equal(cfg.latestEpoch, 2n);
+    assert.equal(cfg.cumulativeEmissionCap, 11n * HLO + viralBound);
+
+    // Bob claims
+    const bobEntry2 = tree2.proofs.get(bob.address as Addr)!;
     await sendIxs(rpc, bob, [
       await buildClaimIx({
         user: bob.address,
-        entitlement: bobEntry.entitlement,
-        proof: bobEntry.proof.map(hex32ToBytes),
+        entitlement: bobEntry2.entitlement,
+        proof: bobEntry2.proof.map(hex32ToBytes),
       }),
     ]);
-    const bobSplit = splitClaim90_10(bobEntry.entitlement);
+    const bobSplit = splitClaim90_10(bobEnt2);
     const bobAta = await findAta(bob.address, hloMint);
     assert.equal(await tokenBalance(rpc, bobAta), bobSplit.paid);
     assert.equal(await mintSupply(rpc, hloMint), POOL_RESERVE + aliceSplit.paid + bobSplit.paid);
     assert.ok((await mintSupply(rpc, hloMint)) <= MAX_SUPPLY);
 
-    // 5. Guardrail 3: record_buyback with 0 stakers -> 90% burned, 10% held safely in undripped_rewards
+    // 6. Bucket 1 buyback: record_buyback with 0 stakers -> 90% burned, 10% held safely in undripped_rewards
     const buybackAmt = 1_000n * HLO;
     const { burned, toStakers } = splitBuyback90_10(buybackAmt);
     const supplyBeforeBurn = await mintSupply(rpc, hloMint);
@@ -444,7 +533,7 @@ test("HLO Solana program end-to-end with @hlo/calc", async () => {
     assert.equal(await mintSupply(rpc, hloMint), supplyBeforeBurn - burned);
     assert.equal(await tokenBalance(rpc, await findRewardVaultPda()), toStakers);
 
-    // Alice stakes half her HLO; undripped_rewards must remain intact (zero retroactive capture)
+    // Alice stakes half her HLO; undripped_rewards remains intact (zero retroactive capture)
     const stakeAmt = aliceSplit.paid / 2n;
     await sendIxs(rpc, alice, [await buildStakeIx({ user: alice.address, amount: stakeAmt })]);
     cfg = await readConfig(rpc);
@@ -465,18 +554,20 @@ test("HLO Solana program end-to-end with @hlo/calc", async () => {
     assert.equal(cfg.totalStaked, 0n);
     assert.equal(await tokenBalance(rpc, await findStakeVaultPda()), 0n);
 
-    // 6. Pause & poster rotation
+    // 7. Pause, poster rotation, and future epoch rejection
     await sendIxs(rpc, deployer, [await buildSetPausedIx({ authority: deployer.address, paused: true })]);
     await expectTxFail(
       rpc,
       poster,
       [
-        await buildSettleCheckpointIx({
+        await buildSettleEpochCheckpointIx({
           poster: poster.address,
-          throughMinute: 2n,
-          refSlot: 30n,
-          root: hex32ToBytes(tree1.root),
-          totalEntitled: r1.totalEntitled,
+          throughEpoch: 3n,
+          refSlot: 40n,
+          root: hex32ToBytes(tree2.root),
+          totalEntitled: totalEnt2,
+          epochFeesMicroUsdc: 0n,
+          epochPriceMicroUsdc: 50_000n,
         }),
       ],
       "settle while paused must fail",
@@ -486,17 +577,40 @@ test("HLO Solana program end-to-end with @hlo/calc", async () => {
       await buildSetPosterIx({ authority: deployer.address, newPoster: newPoster.address }),
       await buildSetPausedIx({ authority: deployer.address, paused: false }),
     ]);
-    await sendIxs(rpc, newPoster, [
-      await buildSettleCheckpointIx({
-        poster: newPoster.address,
-        throughMinute: 2n,
-        refSlot: 30n,
-        root: hex32ToBytes(tree1.root),
-        totalEntitled: r1.totalEntitled,
-      }),
-    ]);
+
+    // Settle Epoch 3 and Epoch 4 cleanly, then verify incomplete Epoch 5 fails with EpochNotOver
+    for (const ep of [3n, 4n]) {
+      await sendIxs(rpc, newPoster, [
+        await buildSettleEpochCheckpointIx({
+          poster: newPoster.address,
+          throughEpoch: ep,
+          refSlot: 40n + ep,
+          root: hex32ToBytes(tree2.root),
+          totalEntitled: totalEnt2,
+          epochFeesMicroUsdc: 0n,
+          epochPriceMicroUsdc: 50_000n,
+        }),
+      ]);
+    }
+    await expectTxFail(
+      rpc,
+      newPoster,
+      [
+        await buildSettleEpochCheckpointIx({
+          poster: newPoster.address,
+          throughEpoch: 5n,
+          refSlot: 50n,
+          root: hex32ToBytes(tree2.root),
+          totalEntitled: totalEnt2,
+          epochFeesMicroUsdc: 0n,
+          epochPriceMicroUsdc: 50_000n,
+        }),
+      ],
+      "future epoch 5 must fail with EpochNotOver",
+    );
+
     cfg = await readConfig(rpc);
-    assert.equal(cfg.latestMinute, 2n);
+    assert.equal(cfg.latestEpoch, 4n);
     assert.equal(cfg.poster, newPoster.address);
   } finally {
     if (validator) {

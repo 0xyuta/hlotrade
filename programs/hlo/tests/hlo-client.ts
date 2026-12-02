@@ -9,11 +9,14 @@ import {
   type Instruction,
 } from "@solana/kit";
 
-export const HLO_PROGRAM_ID = address("DWLhbQ761JnKRogV9fuRfJ9uv5tPBWTPp1k1xiH57SZ6");
+export const HLO_PROGRAM_ID = address("7bWfaD7FxKHdpoCa3UrQieWufbSnAYo52AZyaoFXU7V6");
 export const TOKEN_PROGRAM_ID = address("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 export const ASSOCIATED_TOKEN_PROGRAM_ID = address("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
 export const SYSTEM_PROGRAM_ID = address("11111111111111111111111111111111");
 export const BPF_LOADER_UPGRADEABLE_ID = address("BPFLoaderUpgradeab1e11111111111111111111111");
+
+export const MAX_EPOCH_EMISSION = 62_500_000_000n; // 62.5 HLO/epoch
+export const DEFAULT_P_MIN_MICRO_USDC = 50_000n; // $0.05 floor
 
 const enc = getAddressEncoder();
 const dec = getAddressDecoder();
@@ -96,13 +99,17 @@ export interface GlobalConfigData {
   hloMint: Address;
   stakeVault: Address;
   rewardVault: Address;
-  launchTime: bigint;
+  epochLaunchTime: bigint;
+  epochSeconds: bigint;
+  eMax: bigint;
+  pMinMicroUsdc: bigint;
   hasSettled: boolean;
   paused: boolean;
-  latestMinute: bigint;
+  latestEpoch: bigint;
   latestSlot: bigint;
   latestRoot: Uint8Array;
   latestTotalEntitled: bigint;
+  cumulativeEmissionCap: bigint;
   totalClaimedGross: bigint;
   totalPaid: bigint;
   totalRefined: bigint;
@@ -144,14 +151,18 @@ export function decodeGlobalConfig(data: Uint8Array): GlobalConfigData {
   const hloMint = pub();
   const stakeVault = pub();
   const rewardVault = pub();
-  const launchTime = i64();
+  const epochLaunchTime = i64();
+  const epochSeconds = i64();
+  const eMax = u64();
+  const pMinMicroUsdc = u64();
   const hasSettled = data[o++] === 1;
   const paused = data[o++] === 1;
-  const latestMinute = u64();
+  const latestEpoch = u64();
   const latestSlot = u64();
   const latestRoot = data.slice(o, o + 32);
   o += 32;
   const latestTotalEntitled = u64();
+  const cumulativeEmissionCap = u64();
   const totalClaimedGross = u64();
   const totalPaid = u64();
   const totalRefined = u64();
@@ -168,13 +179,17 @@ export function decodeGlobalConfig(data: Uint8Array): GlobalConfigData {
     hloMint,
     stakeVault,
     rewardVault,
-    launchTime,
+    epochLaunchTime,
+    epochSeconds,
+    eMax,
+    pMinMicroUsdc,
     hasSettled,
     paused,
-    latestMinute,
+    latestEpoch,
     latestSlot,
     latestRoot,
     latestTotalEntitled,
+    cumulativeEmissionCap,
     totalClaimedGross,
     totalPaid,
     totalRefined,
@@ -191,7 +206,10 @@ export async function buildInitializeIx(args: {
   authority: Address;
   poster: Address;
   treasury: Address;
-  launchTime: bigint;
+  epochLaunchTime: bigint;
+  epochSeconds: bigint;
+  eMax?: bigint;
+  pMinMicroUsdc?: bigint;
   programId?: Address;
 }): Promise<Instruction> {
   const pid = args.programId ?? HLO_PROGRAM_ID;
@@ -220,16 +238,24 @@ export async function buildInitializeIx(args: {
       { address: ASSOCIATED_TOKEN_PROGRAM_ID, role: AccountRole.READONLY },
       { address: SYSTEM_PROGRAM_ID, role: AccountRole.READONLY },
     ],
-    data: concatBytes(anchorDisc("initialize"), i64Le(args.launchTime)),
+    data: concatBytes(
+      anchorDisc("initialize"),
+      i64Le(args.epochLaunchTime),
+      i64Le(args.epochSeconds),
+      u64Le(args.eMax ?? MAX_EPOCH_EMISSION),
+      u64Le(args.pMinMicroUsdc ?? DEFAULT_P_MIN_MICRO_USDC),
+    ),
   };
 }
 
-export async function buildSettleCheckpointIx(args: {
+export async function buildSettleEpochCheckpointIx(args: {
   poster: Address;
-  throughMinute: bigint;
+  throughEpoch: bigint;
   refSlot: bigint;
   root: Uint8Array;
   totalEntitled: bigint;
+  epochFeesMicroUsdc: bigint;
+  epochPriceMicroUsdc: bigint;
   programId?: Address;
 }): Promise<Instruction> {
   const pid = args.programId ?? HLO_PROGRAM_ID;
@@ -241,11 +267,13 @@ export async function buildSettleCheckpointIx(args: {
       { address: config, role: AccountRole.WRITABLE },
     ],
     data: concatBytes(
-      anchorDisc("settle_checkpoint"),
-      u64Le(args.throughMinute),
+      anchorDisc("settle_epoch_checkpoint"),
+      u64Le(args.throughEpoch),
       u64Le(args.refSlot),
       args.root,
       u64Le(args.totalEntitled),
+      u64Le(args.epochFeesMicroUsdc),
+      u64Le(args.epochPriceMicroUsdc),
     ),
   };
 }

@@ -10,23 +10,25 @@ pub enum HloError {
     IsPaused,
     #[msg("Invalid launch timestamp")]
     InvalidLaunchTime,
+    #[msg("Invalid epoch configuration parameters")]
+    InvalidEpochParams,
     #[msg("Zero pubkey not allowed")]
     ZeroPubkey,
     #[msg("Zero amount not allowed")]
     ZeroAmount,
-    #[msg("Checkpoint minute must strictly increase")]
-    MinuteNotNewer,
-    #[msg("Checkpoint minute has not completed yet")]
-    MinuteNotOver,
+    #[msg("Epoch must start at 0 and increment by exactly 1")]
+    InvalidEpochSequence,
+    #[msg("Epoch has not completed yet")]
+    EpochNotOver,
     #[msg("Reference slot must be monotonic")]
     SlotRegressed,
     #[msg("Merkle root cannot be zero")]
     ZeroRoot,
     #[msg("Total entitled cannot decrease")]
     EntitlementDecreased,
-    #[msg("Total entitled exceeds emission schedule plus refining")]
+    #[msg("Total entitled exceeds Model A epoch emission cap plus refining")]
     OverSchedule,
-    #[msg("No checkpoint has been settled yet")]
+    #[msg("No epoch checkpoint has been settled yet")]
     NotSettled,
     #[msg("Invalid Merkle proof")]
     InvalidProof,
