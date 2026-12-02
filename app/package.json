@@ -1,6 +1,6 @@
 {
   "name": "@hlo/app",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -8,34 +8,27 @@
   },
   "scripts": {
     "dev": "vite",
-    "dev:testnet": "vite --mode testnet",
     "build": "vite build",
-    "build:testnet": "vite build --mode testnet",
+    "build:solana": "vite build --mode solana",
     "preview": "vite preview",
-    "dev:worker": "vite build --mode testnet && wrangler dev --env testnet",
-    "deploy:testnet": "vite build --mode testnet && wrangler deploy --env testnet",
-    "deploy:mainnet": "vite build && wrangler deploy --env mainnet",
+    "dev:worker": "vite build --mode solana && wrangler dev --env solana",
+    "deploy:solana": "vite build --mode solana && wrangler deploy --env solana",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@ellipsis-labs/rise": "^0.11.1",
-    "@nktkas/hyperliquid": "0.33.3",
+    "@ellipsis-labs/rise": "0.11.1",
     "@solana/kit": "8.5.0",
     "@wallet-standard/app": "1.1.1",
-    "jsqr": "1.4.0",
     "lightweight-charts": "5.2.1",
-    "qrcode": "^1.5.4",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "viem": "^2.21.0"
+    "react-dom": "^18.3.1"
   },
   "devDependencies": {
     "@hlo/calc": "file:../calc",
     "@testing-library/dom": "^10.4.0",
     "@testing-library/react": "^16.0.0",
     "@types/node": "^22.0.0",
-    "@types/qrcode": "^1.5.5",
     "@types/react": "^18.3.0",
     "@types/react-dom": "^18.3.0",
     "@vitejs/plugin-react": "^4.3.0",

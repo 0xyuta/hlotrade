@@ -1,135 +1,112 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { getAddress, type Hex } from "viem";
+import type { Instruction } from "@solana/kit";
 import { useConfig } from "../config/context";
-import type { Address } from "../config/validate";
-import { evmWrite, type WriteCall } from "../evm/clients";
-import { PHONE_AGENT_NAME, browserKV, clearAgent, clearPaired, loadPaired, savePaired } from "../hl/agent";
-import { plainError } from "../hl/errors";
-import { injectedHlWallet, type HlUserWallet } from "../hl/injected";
-import { viemChain, type EvmKind } from "./chains";
-import { discoverWallets, type Discovered } from "./eip6963";
-import { PAIRED_BLOCKED_TEXT } from "./permissions";
+import {
+  connectSolana,
+  solanaSigner,
+  watchSolanaWallets,
+  type SolanaSigner,
+  type SolanaWalletLike,
+} from "./solana";
+import { friendlySolanaError, sendSolanaInstructions, signSolanaV0Base64 } from "./tx";
 
 export type Session =
   | { kind: "none" }
-  | { kind: "wallet"; wallet: Discovered; address: Address }
-  | { kind: "paired"; address: Address };
+  | { kind: "wallet"; address: string; walletName: string; walletIcon: string; signer: SolanaSigner };
 
-export interface SessionApi {
+export interface SessionContextValue {
   session: Session;
-  wallets: Discovered[];
+  wallets: readonly SolanaWalletLike[];
+  connecting: boolean;
   error: string | null;
-  connect(w: Discovered): Promise<void>;
+  connect(wallet: SolanaWalletLike): Promise<void>;
   disconnect(): void;
-  /** A contract call from the connected wallet on `kind` (switching or adding the chain first). */
-  write(kind: EvmKind, call: WriteCall): Promise<Hex>;
-  /** The Fix A wallet for user-signed Hyperliquid actions. Throws for a paired phone. */
-  hlWallet(): HlUserWallet;
-  setPaired(master: Address): void;
+  sendIxs(instructions: readonly Instruction[], opts?: { computeUnits?: number; priorityMicroLamports?: bigint }): Promise<string>;
+  signV0Base64(instructions: readonly Instruction[]): Promise<string>;
 }
 
-const Ctx = createContext<SessionApi | null>(null);
-const LAST_WALLET = "hlo:wallet";
+const SessionCtx = createContext<SessionContextValue | null>(null);
+
+function chainIdForCluster(cluster: "mainnet-beta" | "devnet" | "localnet"): string {
+  if (cluster === "devnet") return "solana:devnet";
+  if (cluster === "localnet") return "solana:localnet";
+  return "solana:mainnet";
+}
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const cfg = useConfig();
-  const [wallets, setWallets] = useState<Discovered[]>([]);
+  const chain = chainIdForCluster(cfg.cluster);
+  const [wallets, setWallets] = useState<SolanaWalletLike[]>([]);
+  const [session, setSession] = useState<Session>({ kind: "none" });
+  const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [session, setSession] = useState<Session>(() => {
-    const m = loadPaired(browserKV, cfg.network);
-    return m ? { kind: "paired", address: m } : { kind: "none" };
-  });
 
-  useEffect(() => discoverWallets(window, setWallets), []);
+  useEffect(() => watchSolanaWallets(chain, setWallets), [chain]);
 
-  // Silent reconnect to the wallet used last time (eth_accounts never prompts).
-  useEffect(() => {
-    if (session.kind === "wallet") return;
-    const rdns = browserKV.getItem(LAST_WALLET);
-    const w = rdns ? wallets.find((x) => x.info.rdns === rdns) : undefined;
-    if (!w) return;
-    w.provider
-      .request({ method: "eth_accounts" })
-      .then((a) => {
-        const acc = (a as string[])[0];
-        if (acc) setSession({ kind: "wallet", wallet: w, address: getAddress(acc) });
-      })
-      .catch(() => {});
-  }, [wallets, session.kind]);
-
-  // Follow account switches inside the wallet.
-  useEffect(() => {
-    if (session.kind !== "wallet") return;
-    const w = session.wallet;
-    const onAccounts = (a: unknown) => {
-      const acc = (a as string[])[0];
-      setSession(acc ? { kind: "wallet", wallet: w, address: getAddress(acc) } : { kind: "none" });
-    };
-    w.provider.on?.("accountsChanged", onAccounts);
-    return () => w.provider.removeListener?.("accountsChanged", onAccounts);
-  }, [session]);
-
-  const connect = useCallback(async (w: Discovered) => {
-    setError(null);
-    try {
-      const a = (await w.provider.request({ method: "eth_requestAccounts" })) as string[];
-      if (!a[0]) throw new Error("The wallet returned no account.");
-      browserKV.setItem(LAST_WALLET, w.info.rdns);
-      setSession({ kind: "wallet", wallet: w, address: getAddress(a[0]) });
-    } catch (e) {
-      setError(plainError(e).text);
-    }
-  }, []);
+  const connect = useCallback(
+    async (wallet: SolanaWalletLike) => {
+      setConnecting(true);
+      setError(null);
+      try {
+        const account = await connectSolana(wallet, chain);
+        const signer = solanaSigner(wallet, account, chain);
+        setSession({
+          kind: "wallet",
+          address: account.address,
+          walletName: wallet.name,
+          walletIcon: wallet.icon,
+          signer,
+        });
+      } catch (e) {
+        setError(friendlySolanaError(e));
+      } finally {
+        setConnecting(false);
+      }
+    },
+    [chain],
+  );
 
   const disconnect = useCallback(() => {
-    if (session.kind === "paired") {
-      // Only this phone's own key and pairing go; a desktop "hlo" key under the same master is not touched.
-      clearPaired(browserKV, cfg.network);
-      clearAgent(browserKV, cfg.network, session.address, PHONE_AGENT_NAME);
-    }
-    if (session.kind === "wallet") {
-      // Without this the wallet keeps the site connected and Connect would come back without a prompt. Not every wallet
-      // has the method; the session ends either way. The trading key stays stored, so reconnecting needs no new approval.
-      try {
-        session.wallet.provider.request({ method: "wallet_revokePermissions", params: [{ eth_accounts: {} }] }).catch(() => {});
-      } catch {
-        // not supported
-      }
-    }
-    browserKV.removeItem(LAST_WALLET);
     setSession({ kind: "none" });
-  }, [session, cfg.network]);
+    setError(null);
+  }, []);
 
-  const write = useCallback(
-    (kind: EvmKind, call: WriteCall) => {
-      if (session.kind !== "wallet") return Promise.reject(new Error(PAIRED_BLOCKED_TEXT));
-      return evmWrite(session.wallet.provider, session.address, viemChain(kind, cfg), call);
+  const sendIxs = useCallback(
+    async (instructions: readonly Instruction[], opts?: { computeUnits?: number; priorityMicroLamports?: bigint }) => {
+      if (session.kind !== "wallet") throw new Error("Connect a Solana wallet first.");
+      return sendSolanaInstructions({
+        rpcUrl: cfg.solanaRpc,
+        signer: session.signer,
+        instructions,
+        computeUnits: opts?.computeUnits,
+        priorityMicroLamports: opts?.priorityMicroLamports,
+      });
     },
-    [session, cfg],
+    [cfg.solanaRpc, session],
   );
 
-  const hlWallet = useCallback(() => {
-    if (session.kind !== "wallet") throw new Error(PAIRED_BLOCKED_TEXT);
-    return injectedHlWallet(session.wallet.provider, session.address);
-  }, [session]);
-
-  const setPaired = useCallback(
-    (master: Address) => {
-      savePaired(browserKV, cfg.network, master);
-      setSession((s) => (s.kind === "wallet" ? s : { kind: "paired", address: master }));
+  const signV0Base64 = useCallback(
+    async (instructions: readonly Instruction[]) => {
+      if (session.kind !== "wallet") throw new Error("Connect a Solana wallet first.");
+      return signSolanaV0Base64({
+        rpcUrl: cfg.solanaRpc,
+        signer: session.signer,
+        instructions,
+      });
     },
-    [cfg.network],
+    [cfg.solanaRpc, session],
   );
 
-  const api = useMemo<SessionApi>(
-    () => ({ session, wallets, error, connect, disconnect, write, hlWallet, setPaired }),
-    [session, wallets, error, connect, disconnect, write, hlWallet, setPaired],
+  const value = useMemo<SessionContextValue>(
+    () => ({ session, wallets, connecting, error, connect, disconnect, sendIxs, signV0Base64 }),
+    [session, wallets, connecting, error, connect, disconnect, sendIxs, signV0Base64],
   );
-  return <Ctx.Provider value={api}>{children}</Ctx.Provider>;
+
+  return <SessionCtx.Provider value={value}>{children}</SessionCtx.Provider>;
 }
 
-export function useSession(): SessionApi {
-  const s = useContext(Ctx);
-  if (!s) throw new Error("useSession outside SessionProvider");
-  return s;
+export function useSession(): SessionContextValue {
+  const ctx = useContext(SessionCtx);
+  if (!ctx) throw new Error("useSession must be used inside SessionProvider");
+  return ctx;
 }

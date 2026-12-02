@@ -1,6 +1,14 @@
-import { formatUnits } from "viem";
+const nf = (min: number, max: number) =>
+  new Intl.NumberFormat("en-US", { minimumFractionDigits: min, maximumFractionDigits: max });
 
-const nf = (min: number, max: number) => new Intl.NumberFormat("en-US", { minimumFractionDigits: min, maximumFractionDigits: max });
+export function formatUnits(value: bigint, decimals: number): string {
+  const neg = value < 0n;
+  const abs = neg ? -value : value;
+  const base = 10n ** BigInt(decimals);
+  const whole = abs / base;
+  const frac = (abs % base).toString().padStart(decimals, "0").replace(/0+$/, "");
+  return `${neg ? "-" : ""}${whole}${frac ? `.${frac}` : ""}`;
+}
 
 /** A tiny negative rounds to "-0.00"; show it as "0.00". */
 const noNegZero = (s: string) => (/^-0(\.0+)?$/.test(s) ? s.slice(1) : s);
@@ -15,7 +23,13 @@ export const signedUsd = (v: number) => {
 export function fmtCompactUsd(n: number): string {
   if (!Number.isFinite(n)) return "—";
   const a = Math.abs(n);
-  for (const [v, u] of [[1e9, "B"], [1e6, "M"], [1e3, "K"]] as const) if (a >= v) return `$${nf(1, 1).format(n / v)}${u}`;
+  for (const [v, u] of [
+    [1e9, "B"],
+    [1e6, "M"],
+    [1e3, "K"],
+  ] as const) {
+    if (a >= v) return `$${nf(1, 1).format(n / v)}${u}`;
+  }
   return `$${nf(0, 0).format(n)}`;
 }
 export function fmtPx(n: number): string {
@@ -27,9 +41,12 @@ export function fmtPct(n: number, d = 2): string {
   const s = noNegZero(n.toFixed(d));
   return `${s.startsWith("-") ? "" : "+"}${s}%`;
 }
-export const fmtHlo = (wei: bigint, d = 2) => nf(d, d).format(Number(formatUnits(wei, 18)));
+/** 9-decimal SPL HLO atomic units -> display string. */
+export const fmtHlo = (units: bigint, d = 2) => nf(d, d).format(Number(formatUnits(units, 9)));
+/** 6-decimal Solana USDC atomic units -> display string. */
 export const fmtUsdc = (x: bigint) => nf(2, 2).format(Number(formatUnits(x, 6)));
-export const fmtFeeUnits = (x: bigint) => nf(2, 2).format(Number(formatUnits(x, 8)));
+/** 6-decimal Flight micro-USDC fee units -> display string. */
+export const fmtFeeUnits = (x: bigint) => nf(2, 2).format(Number(formatUnits(x, 6)));
 export const shortAddr = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 
 export function fmtDuration(seconds: number): string {
@@ -44,5 +61,5 @@ export function fmtDuration(seconds: number): string {
   return `${s}s`;
 }
 
-/** UTC day number → "YYYY-MM-DD". */
+/** UTC day number -> "YYYY-MM-DD". */
 export const dayLabel = (day: number) => new Date(day * 86_400_000).toISOString().slice(0, 10);

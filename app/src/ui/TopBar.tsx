@@ -1,9 +1,6 @@
-import { Suspense, useState, type ReactNode } from "react";
+import { Suspense, useEffect, useState, type ReactNode } from "react";
 import type { Tab } from "../App";
 import { useConfig } from "../config/context";
-import { requestBuyHlo } from "../swap/intent";
-import { swapMarket } from "../swap/market";
-import { allowed } from "../wallet/permissions";
 import { useSession } from "../wallet/session";
 import { ErrorBoundary, useRetryableLazy } from "./ErrorBoundary";
 import { Loading } from "./Loading";
@@ -14,51 +11,70 @@ import { WalletButton } from "./WalletButton";
 
 const loadTransferModal = () => import("./transfer/TransferModal").then((m) => ({ default: m.TransferModal }));
 
-/** The tabs, in order (Trade, Rewards, Explore, Bots, Tokenomics, Referrals). Swap is a card, not a tab. */
+export const BUY_HLO_EVENT = "hlo:buy-hlo";
+export const OPEN_TRANSFER_EVENT = "hlo:open-transfer";
+
+export function requestBuyHlo() {
+  window.dispatchEvent(new CustomEvent(BUY_HLO_EVENT));
+}
+
+export function requestTransfer(dir: "deposit" | "withdraw") {
+  window.dispatchEvent(new CustomEvent(OPEN_TRANSFER_EVENT, { detail: dir }));
+}
+
 const TABS: { tab: Tab; label: string }[] = [
   { tab: "trade", label: "Trade" },
   { tab: "rewards", label: "Rewards" },
   { tab: "explore", label: "Explore" },
   { tab: "bots", label: "Bots" },
   { tab: "tokenomics", label: "Tokenomics" },
-  { tab: "referrals", label: "Referrals" },
 ];
 
 export function TopBar({ tab, onTab }: { tab: Tab; onTab(t: Tab): void }) {
   const cfg = useConfig();
   const { session } = useSession();
-  const narrow = useNarrow(); // a phone has the bottom bar instead
-  const showSwap = swapMarket(cfg.hyperEvmChainId, cfg.contracts) !== null;
+  const narrow = useNarrow();
   const [transfer, setTransfer] = useState<"deposit" | "withdraw" | null>(null);
   const [TransferModal, retryTransfer] = useRetryableLazy(loadTransferModal);
   const closeTransfer = () => setTransfer(null);
-  // While the chunk loads, and if it fails, the user sees a dialog that can be closed, with Try again: never the
-  // page-wide fallback, whose reload forgets transfers held in memory. Try again cures a dropped connection; a file a
-  // redeploy removed stays gone, and then only a reload helps (docs/APP.md §4).
+
+  useEffect(() => {
+    const onReq = (e: Event) => {
+      const dir = (e as CustomEvent<"deposit" | "withdraw">).detail;
+      if (dir === "deposit" || dir === "withdraw") setTransfer(dir);
+    };
+    window.addEventListener(OPEN_TRANSFER_EVENT, onReq);
+    return () => window.removeEventListener(OPEN_TRANSFER_EVENT, onReq);
+  }, []);
+
   const frame = (body: ReactNode) => (
     <Modal title={transfer === "withdraw" ? "Withdraw USDC" : "Deposit USDC"} onClose={closeTransfer}>
       {body}
     </Modal>
   );
+
   return (
     <header className="topbar">
-      <a className="brand" href="/" aria-label="HLO"><HaloLogo size={28} /><span className="brand-name">HLO</span></a>
+      <a className="brand" href="/" aria-label="HLO">
+        <HaloLogo size={28} />
+        <span className="brand-name">HLO</span>
+      </a>
       {!narrow && (
         <nav className="nav">
           {TABS.map((t) => (
-            <button key={t.tab} className={`nav-btn ${tab === t.tab ? "on" : ""}`} onClick={() => onTab(t.tab)}>{t.label}</button>
+            <button key={t.tab} className={`nav-btn ${tab === t.tab ? "on" : ""}`} onClick={() => onTab(t.tab)}>
+              {t.label}
+            </button>
           ))}
         </nav>
       )}
-      {cfg.network === "testnet" && <span className="net-pill">testnet</span>}
+      {cfg.cluster !== "mainnet-beta" && <span className="net-pill">{cfg.cluster}</span>}
       <div className="topbar-actions">
-        {showSwap && (
-          <button className="btn small primary with-icon" onClick={() => requestBuyHlo()}>
-            <HaloLogo size={16} />
-            Buy HLO
-          </button>
-        )}
-        {allowed(session.kind, "transfer") && (
+        <button className="btn small primary with-icon" onClick={() => requestBuyHlo()}>
+          <HaloLogo size={16} />
+          Buy HLO
+        </button>
+        {session.kind === "wallet" && (
           <>
             <button className="btn small hide-narrow" onClick={() => setTransfer("deposit")}>Deposit</button>
             <button className="btn small hide-narrow" onClick={() => setTransfer("withdraw")}>Withdraw</button>

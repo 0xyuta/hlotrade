@@ -1,33 +1,61 @@
-import type { AppConfig } from "../../config/validate";
-import { useConfig } from "../../config/context";
-import { enableReferralText } from "../../hl/referral";
-import { useTrading, type TradingApi } from "../../hl/TradingProvider";
-import { allowed, PAIRED_BLOCKED_TEXT } from "../../wallet/permissions";
+import { useState } from "react";
+import { useAccount } from "../../phoenix/AccountProvider";
 import { useSession } from "../../wallet/session";
-import { PAIR_AGAIN_TEXT } from "./tradeError";
+import { requestTransfer } from "../TopBar";
 
-export const tradingReady = (cfg: AppConfig, trading: Pick<TradingApi, "agent" | "status">) => !!cfg.builder && !!trading.agent && !!trading.status?.builderOk && !!trading.status?.agentOk;
-
-/** What stands in for the order button while trading is not ready: connect, Enable trading, or why neither is possible here. */
+/**
+ * Guardrail #1: Clean 3-state Phoenix onboarding gate:
+ * (a) disconnected -> connect Solana wallet
+ * (b) not_onboarded -> 1-step registration via build-register-ixs / send-register-ixs
+ * (c) needs_collateral -> direct route to native Solana USDC Deposit modal
+ * (d) ready -> handled by OrderForm's trade submit button
+ */
 export function EnableGate() {
-  const cfg = useConfig();
   const { session } = useSession();
-  const trading = useTrading();
-  if (session.kind === "none") return <p className="note">Connect a wallet to trade.</p>;
-  if (!cfg.builder) return <p className="note">Trading is not available on this build.</p>;
-  if (allowed(session.kind, "enable")) {
-    // A stored key whose status is still being read must not look like "not enabled".
-    if (trading.agent && !trading.status && !trading.error) return <p className="note">Checking your trading key…</p>;
+  const account = useAccount();
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+
+  if (session.kind === "none") {
+    return <p className="muted small">Connect Solflare, Phantom, or Backpack to trade and earn HLO rewards.</p>;
+  }
+
+  if (account.status === "loading") {
+    return <button className="btn wide" disabled>Checking trading account…</button>;
+  }
+
+  if (account.status === "not_onboarded") {
     return (
       <>
-        <button className="btn primary wide" disabled={trading.enabling} onClick={() => void trading.enable(trading.referralCode)}>
-          {trading.enabling ? "Confirm in your wallet…" : "Enable trading"}
+        <button
+          className="btn primary wide"
+          disabled={account.onboarding}
+          onClick={async () => {
+            setNote(null);
+            setNote(await account.onboard());
+          }}
+        >
+          {account.onboarding ? "Confirm in your wallet…" : "Activate trading account"}
         </button>
-        {trading.referralCode && <p className="muted small">{enableReferralText(trading.referralCode)}</p>}
+        <p className="muted small" style={{ marginTop: 6 }}>
+          One-time on-chain trader account registration (~0.0115 SOL refundable rent).
+        </p>
+        {note && <p className={note.ok ? "note small" : "error small"}>{note.text}</p>}
       </>
     );
   }
-  if (!trading.agent || trading.status?.agentOk === false) return <p className="note">{PAIR_AGAIN_TEXT}</p>;
-  if (trading.status?.builderOk === false) return <p className="note">{PAIRED_BLOCKED_TEXT}</p>;
-  return <p className="note">Checking your trading key…</p>;
+
+  if (account.status === "needs_collateral") {
+    return (
+      <>
+        <button className="btn primary wide" onClick={() => requestTransfer("deposit")}>
+          Deposit USDC to trade
+        </button>
+        <p className="muted small" style={{ marginTop: 6 }}>
+          Your trading account is active. Deposit Solana USDC to open positions and accrue HLO rewards.
+        </p>
+      </>
+    );
+  }
+
+  return null;
 }

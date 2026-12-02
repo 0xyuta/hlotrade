@@ -1,5 +1,6 @@
 import { getWallets } from "@wallet-standard/app";
-import { SOLANA_SIGN_PREFERENCE } from "../routes/solana/constants";
+
+const SOLANA_SIGN_PREFERENCE: "sign" | "signAndSend" = "sign";
 
 /**
  * Solana wallets through the Wallet Standard (Phantom, Solflare, Backpack, …) [P4 §3]. Only what the deposit and the

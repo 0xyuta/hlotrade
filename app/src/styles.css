@@ -321,3 +321,9 @@ input[type="range"] { width: 100%; accent-color: var(--brand); }
 /* One row on a phone: the logo stays, its name gives way to the wallet. */
 @media (max-width: 860px) { .topbar { flex-wrap: nowrap; gap: 8px; } .topbar-actions { flex-wrap: nowrap; gap: 6px; } .net-pill { flex: none; } }
 @media (max-width: 520px) { .brand-name { display: none; } }
+
+/* Market category pills (All, Crypto, Equities, Commodities, FX, Pre-IPO) */
+.cat-pills { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin: 8px 0; scrollbar-width: none; }
+.cat-pills::-webkit-scrollbar { display: none; }
+.cat-pill { flex: 0 0 auto; border: 1px solid var(--line); background: var(--seg); color: var(--muted); border-radius: 999px; padding: 5px 11px; font-size: 12px; cursor: pointer; }
+.cat-pill.on { background: var(--pill); color: var(--text); border-color: var(--line-2); }

@@ -1,28 +1,61 @@
 import { CandlestickSeries, createChart, type IChartApi, type ISeriesApi, type UTCTimestamp } from "lightweight-charts";
 import { useEffect, useRef, useState } from "react";
-import { useConfig } from "../../config/context";
-import { getHl } from "../../hl/clients";
-import { useHl } from "../../hl/HlProvider";
-import { plainError } from "../../hl/errors";
-import { priceTickDecimals } from "../../hl/math";
-import { CHART_INTERVALS, candleWindow, mergeBar, toBar, type Bar, type ChartInterval } from "../../hl/markets";
+import { pricePrecision } from "../../phoenix/categories";
+import { usePhoenix } from "../../phoenix/PhoenixProvider";
+
+const INTERVALS = ["1m", "5m", "15m", "1h", "4h", "1d"] as const;
+type ChartInterval = (typeof INTERVALS)[number];
+
+const LOOKBACK_MS: Record<ChartInterval, number> = {
+  "1m": 4 * 3_600_000,
+  "5m": 18 * 3_600_000,
+  "15m": 48 * 3_600_000,
+  "1h": 7 * 86_400_000,
+  "4h": 30 * 86_400_000,
+  "1d": 120 * 86_400_000,
+};
+
+interface Bar {
+  time: UTCTimestamp;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+}
 
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-const toData = (b: Bar) => ({ ...b, time: b.time as UTCTimestamp });
+
+function parseCandles(raw: unknown): Bar[] {
+  const arr = Array.isArray(raw)
+    ? raw
+    : ((raw as { data?: unknown[]; candles?: unknown[] })?.data ?? (raw as { candles?: unknown[] })?.candles ?? []);
+  const out: Bar[] = [];
+  for (const r of arr as Record<string, unknown>[]) {
+    const rawTime = Number(r.time ?? r.t ?? r.timestamp);
+    const open = Number(r.open ?? r.o ?? r.markOpen);
+    const high = Number(r.high ?? r.h ?? r.markHigh);
+    const low = Number(r.low ?? r.l ?? r.markLow);
+    const close = Number(r.close ?? r.c ?? r.markClose);
+    if (!Number.isFinite(rawTime) || !Number.isFinite(open) || !Number.isFinite(close)) continue;
+    const sec = rawTime > 1e12 ? Math.floor(rawTime / 1000) : Math.floor(rawTime);
+    out.push({ time: sec as UTCTimestamp, open, high, low, close });
+  }
+  out.sort((a, b) => a.time - b.time);
+  return out.filter((b, i, a) => i === a.length - 1 || a[i + 1].time !== b.time);
+}
 
 export function Chart({ coin }: { coin: string }) {
-  const { network } = useConfig();
-  const { market } = useHl();
+  const { client, market, price } = usePhoenix();
   const m = market(coin);
-  // [T §3.5] the price scale shows the decimals a price can carry; the default 2 would flatten sub-dollar coins.
-  const decimals = m ? priceTickDecimals(m.markPx, m.szDecimals) : null;
+  const livePx = price(coin);
+  const decimals = pricePrecision(livePx ?? m?.markPx ?? 100);
   const el = useRef<HTMLDivElement>(null);
   const chart = useRef<IChartApi | null>(null);
   const series = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const lastBar = useRef<Bar | null>(null);
   const [interval, setInterval_] = useState<ChartInterval>("15m");
   const [error, setError] = useState<string | null>(null);
 
-  // Create once.
   useEffect(() => {
     if (!el.current) return;
     const c = createChart(el.current, {
@@ -31,10 +64,14 @@ export function Chart({ coin }: { coin: string }) {
       grid: { vertLines: { color: css("--line") }, horzLines: { color: css("--line") } },
       rightPriceScale: { borderColor: css("--line") },
       timeScale: { borderColor: css("--line"), timeVisible: true },
-      handleScroll: { vertTouchDrag: false }, // an up-or-down swipe on a phone scrolls the page, it does not get stuck on the chart
+      handleScroll: { vertTouchDrag: false },
     });
     series.current = c.addSeries(CandlestickSeries, {
-      upColor: css("--up"), downColor: css("--down"), borderVisible: false, wickUpColor: css("--up"), wickDownColor: css("--down"),
+      upColor: css("--up"),
+      downColor: css("--down"),
+      borderVisible: false,
+      wickUpColor: css("--up"),
+      wickDownColor: css("--down"),
     });
     chart.current = c;
     return () => {
@@ -45,64 +82,66 @@ export function Chart({ coin }: { coin: string }) {
   }, []);
 
   useEffect(() => {
-    if (decimals === null) return;
-    series.current?.applyOptions({ priceFormat: { type: "price", precision: decimals, minMove: 10 ** -decimals } });
+    series.current?.applyOptions({
+      priceFormat: { type: "price", precision: decimals, minMove: 10 ** -decimals },
+    });
   }, [decimals, coin]);
 
-  // Load the snapshot, then follow the candle subscription; older updates are ignored.
   useEffect(() => {
     let dead = false;
-    let bars: Bar[] = [];
-    let sub: { unsubscribe(): Promise<void> } | null = null;
-    let offSocket: (() => void) | null = null;
     setError(null);
-    series.current?.setData([]); // do not keep the previous coin on screen while the snapshot loads
-    const hl = getHl(network);
-    // The snapshot window ends now; the same call backfills what a dropped socket missed.
-    const load = (fit: boolean) =>
-      hl.info.candleSnapshot({ coin, interval, ...candleWindow(interval, Date.now()) }).then((rows: unknown[]) => {
-        if (dead || !series.current) return false;
-        // setData throws on duplicate times, so keep the last row of each bar
-        bars = rows.map(toBar).filter((b): b is Bar => b !== null).sort((a, b) => a.time - b.time).filter((b, i, a) => i === a.length - 1 || a[i + 1].time !== b.time);
-        series.current.setData(bars.map(toData));
+    lastBar.current = null;
+    series.current?.setData([]);
+
+    const load = async (fit: boolean) => {
+      try {
+        const end = Date.now();
+        const start = end - LOOKBACK_MS[interval];
+        const raw = await client.api.candles().getCandles(coin, {
+          timeframe: interval,
+          startTime: start,
+          endTime: end,
+        } as never);
+        if (dead || !series.current) return;
+        const bars = parseCandles(raw);
+        series.current.setData(bars);
+        lastBar.current = bars[bars.length - 1] ?? null;
         if (fit) chart.current?.timeScale().fitContent();
-        return true;
-      });
-    load(true)
-      .then((ok) => {
-        if (!ok) return;
-        return hl.subs().candle({ coin, interval }, (c: unknown) => {
-          const b = toBar(c);
-          if (dead || !b || !series.current) return;
-          const next = mergeBar(bars, b); // replaces the open bar, appends a new one, returns the same array for an older one
-          if (next === bars) return;
-          bars = next;
-          series.current.update(toData(b));
-        });
-      })
-      .then((s) => {
-        if (!s) return;
-        if (dead) void s.unsubscribe();
-        else {
-          sub = s;
-          // The SDK resubscribes on its own after a reconnect; the bars missed meanwhile come from a fresh snapshot.
-          offSocket = hl.onSocketOpen(() => void load(false).catch(() => undefined));
-        }
-      })
-      .catch((e) => !dead && setError(plainError(e).text));
+      } catch (e) {
+        if (!dead) setError(e instanceof Error ? e.message : "Could not load chart candles.");
+      }
+    };
+
+    void load(true);
+    const id = setInterval(() => void load(false), 30_000);
     return () => {
       dead = true;
-      offSocket?.();
-      void sub?.unsubscribe();
+      clearInterval(id);
     };
-  }, [coin, interval, network]);
+  }, [client, coin, interval]);
+
+  // Keep the latest bar's close live as mid ticks arrive
+  useEffect(() => {
+    if (!livePx || !lastBar.current || !series.current) return;
+    const b = lastBar.current;
+    const updated: Bar = {
+      ...b,
+      high: Math.max(b.high, livePx),
+      low: Math.min(b.low, livePx),
+      close: livePx,
+    };
+    lastBar.current = updated;
+    series.current.update(updated);
+  }, [livePx]);
 
   return (
     <section className="card chart-card">
       <div className="row between wrap">
         <div className="seg" role="group" aria-label="Chart interval">
-          {CHART_INTERVALS.map((i) => (
-            <button key={i} className={i === interval ? "on" : ""} onClick={() => setInterval_(i)}>{i}</button>
+          {INTERVALS.map((i) => (
+            <button key={i} className={i === interval ? "on" : ""} onClick={() => setInterval_(i)}>
+              {i}
+            </button>
           ))}
         </div>
         <a className="faint small" href="https://www.tradingview.com/" target="_blank" rel="noreferrer">Charts by TradingView</a>

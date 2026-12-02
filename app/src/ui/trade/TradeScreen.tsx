@@ -1,7 +1,6 @@
 import { Suspense, useEffect, useRef, useState } from "react";
-import { browserKV } from "../../hl/agent";
-import { useHl } from "../../hl/HlProvider";
-import { COIN_KEY } from "../../hl/markets";
+import { COIN_KEY } from "../../phoenix/categories";
+import { usePhoenix } from "../../phoenix/PhoenixProvider";
 import { ErrorBoundary, useRetryableLazy } from "../ErrorBoundary";
 import { Loading } from "../Loading";
 import { useNarrow } from "../useNarrow";
@@ -13,37 +12,58 @@ import { OrderForm, type OrderResult } from "./OrderForm";
 
 const loadChart = () => import("./Chart").then((m) => ({ default: m.Chart }));
 
-/** On a phone one part shows at a time (styles.css); on a wide screen always "trade", and everything shows. */
 export type TradeView = "markets" | "trade" | "positions";
 
-/** `linkCoin`: the market a ?coin= link asked for (hl/coinLink.ts); it is not stored, the stored market stays as it was. */
+function readStoredCoin(): string | null {
+  try {
+    return window.localStorage.getItem(COIN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function storeCoin(c: string) {
+  try {
+    window.localStorage.setItem(COIN_KEY, c);
+  } catch {
+    // ignore storage failures
+  }
+}
+
 export function TradeScreen({ view = "trade", onView, linkCoin = null }: { view?: TradeView; onView?(v: TradeView): void; linkCoin?: string | null }) {
-  const { markets } = useHl();
+  const { markets } = usePhoenix();
   const narrow = useNarrow();
   const [Chart, retryChart] = useRetryableLazy(loadChart);
-  const [coin, setCoin] = useState(() => linkCoin ?? browserKV.getItem(COIN_KEY) ?? "BTC");
-  // A coin that is not listed on this network (a stored one that got delisted, or a link's) falls back to the stored
-  // market if that one is listed, else to the busiest market.
+  const [coin, setCoin] = useState(() => linkCoin ?? readStoredCoin() ?? "SOL");
+
   useEffect(() => {
-    if (!markets.length || markets.some((m) => m.name === coin)) return;
-    const stored = browserKV.getItem(COIN_KEY);
-    setCoin(stored && markets.some((m) => m.name === stored) ? stored : markets[0].name);
+    if (!markets.length || markets.some((m) => m.symbol === coin)) return;
+    const stored = readStoredCoin();
+    const fallback = stored && markets.some((m) => m.symbol === stored) ? stored : markets.some((m) => m.symbol === "SOL") ? "SOL" : markets[0].symbol;
+    setCoin(fallback);
   }, [markets, coin]);
-  // The answer to an order sent before the user switched market (the form is keyed by coin, so it is gone by then).
+
   const [late, setLate] = useState<OrderResult | null>(null);
   const pick = (c: string) => {
     setCoin(c);
-    browserKV.setItem(COIN_KEY, c);
+    storeCoin(c);
   };
-  // The chart loads the first time its view opens: a phone landing on Markets does not pay for it.
+
   const chartSeen = useRef(false);
   if (view === "trade") chartSeen.current = true;
+
   return (
     <div className="trade" data-view={view}>
-      {narrow && view === "markets" && <MarketList onPick={(c) => { pick(c); onView?.("trade"); }} />}
+      {narrow && view === "markets" && (
+        <MarketList
+          onPick={(c) => {
+            pick(c);
+            onView?.("trade");
+          }}
+        />
+      )}
       <div className="trade-left">
         <div className="view-trade"><MarketPicker coin={coin} onPick={pick} /></div>
-        {/* A chart that fails to load (or breaks) stays in its own place with Try again: positions and the order form stay up. */}
         {chartSeen.current && (
           <div className="view-trade">
             <ErrorBoundary scope="screen" onRetry={retryChart}>

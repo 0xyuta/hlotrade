@@ -3,20 +3,31 @@ import { useSession } from "../wallet/session";
 import { AccountMenu } from "./AccountMenu";
 
 export function WalletButton({ onTransfer }: { onTransfer?(d: "deposit" | "withdraw"): void }) {
-  const { session, wallets, connect, error } = useSession();
+  const { session, wallets, connecting, connect, error } = useSession();
   const [open, setOpen] = useState(false);
-  if (session.kind !== "none") return <AccountMenu onTransfer={onTransfer} />;
+
+  if (session.kind === "wallet") return <AccountMenu onTransfer={onTransfer} />;
+
   return (
     <div className="menu-anchor">
-      <button className="btn primary" onClick={() => setOpen(!open)}>Connect</button>
+      <button className="btn primary" disabled={connecting} onClick={() => setOpen(!open)}>
+        {connecting ? "Connecting…" : "Connect"}
+      </button>
       {open && (
         <div className="menu">
           {wallets.length === 0 ? (
-            <p className="muted small">No browser wallet found. Install MetaMask, Rabby or Phantom, then reload.</p>
+            <p className="muted small">No Solana wallet detected. Install Solflare, Phantom, or Backpack, then reload.</p>
           ) : (
             wallets.map((w) => (
-              <button key={w.info.uuid} className="menu-item row" onClick={() => { setOpen(false); void connect(w); }}>
-                <img src={w.info.icon} alt="" width={20} height={20} /> {w.info.name}
+              <button
+                key={w.name}
+                className="menu-item row"
+                onClick={() => {
+                  setOpen(false);
+                  void connect(w);
+                }}
+              >
+                {w.icon && <img src={w.icon} alt="" width={20} height={20} />} {w.name}
               </button>
             ))
           )}

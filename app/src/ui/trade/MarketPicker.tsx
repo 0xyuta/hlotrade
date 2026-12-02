@@ -1,22 +1,28 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useHl } from "../../hl/HlProvider";
-import { change24h } from "../../hl/math";
+import { change24h, MARKET_CATEGORIES, type MarketCategory } from "../../phoenix/categories";
+import { usePhoenix } from "../../phoenix/PhoenixProvider";
 import { CoinIcon } from "../CoinIcon";
 import { fmtPct, fmtPx } from "../format";
 
 const tone = (n: number) => (Number.isFinite(n) ? (n >= 0 ? "up" : "down") : "muted");
 
 export function MarketPicker({ coin, onPick }: { coin: string; onPick(c: string): void }) {
-  const { markets, price, market, error } = useHl();
+  const { markets, price, market, error } = usePhoenix();
   const [open, setOpen] = useState(false);
+  const [cat, setCat] = useState<MarketCategory>("all");
   const [q, setQ] = useState("");
   const m = market(coin);
   const px = price(coin);
-  const list = useMemo(() => markets.filter((x) => x.name.toLowerCase().includes(q.trim().toLowerCase())).slice(0, 200), [markets, q]);
   const ch = m && px !== null ? change24h(px, m.prevDayPx) : NaN;
   const anchor = useRef<HTMLDivElement>(null);
 
-  // Escape and a click outside close the list (as in the account menu).
+  const list = useMemo(() => {
+    const query = q.trim().toLowerCase();
+    return markets
+      .filter((x) => (cat === "all" || x.category === cat) && (!query || x.symbol.toLowerCase().includes(query) || x.name.toLowerCase().includes(query)))
+      .slice(0, 200);
+  }, [markets, cat, q]);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -38,8 +44,8 @@ export function MarketPicker({ coin, onPick }: { coin: string; onPick(c: string)
   return (
     <div className="menu-anchor picker-anchor" ref={anchor}>
       <button className="picker" onClick={() => setOpen(!open)} aria-expanded={open}>
-        <CoinIcon coin={coin} size={24} />
-        <span className="picker-coin">{coin}-USD</span>
+        <CoinIcon coin={coin} size={24} logoUri={m?.logoUri} />
+        <span className="picker-coin">{coin}-PERP</span>
         <span className="num">{px !== null ? fmtPx(px) : "—"}</span>
         <span className={`num small ${tone(ch)}`}>{fmtPct(ch)}</span>
         <span className="muted small">▾</span>
@@ -48,13 +54,33 @@ export function MarketPicker({ coin, onPick }: { coin: string; onPick(c: string)
       {open && (
         <div className="menu picker-menu">
           <input className="input" autoFocus placeholder="Search markets" value={q} onChange={(e) => setQ(e.target.value)} />
+          <div className="cat-pills" role="tablist" aria-label="Market categories">
+            {MARKET_CATEGORIES.map((c) => (
+              <button key={c.id} role="tab" aria-selected={cat === c.id} className={`cat-pill ${cat === c.id ? "on" : ""}`} onClick={() => setCat(c.id)}>
+                {c.label}
+              </button>
+            ))}
+          </div>
           <div className="picker-list">
             {list.map((x) => {
-              const p = price(x.name) ?? x.markPx;
+              const p = price(x.symbol) ?? x.markPx;
               const c = change24h(p, x.prevDayPx);
               return (
-                <button key={x.name} className="menu-item picker-row" onClick={() => { onPick(x.name); setOpen(false); setQ(""); }}>
-                  <span className="picker-name"><CoinIcon coin={x.name} size={20} /><span>{x.name} <span className="faint small">{x.maxLeverage}×</span></span></span>
+                <button
+                  key={x.symbol}
+                  className="menu-item picker-row"
+                  onClick={() => {
+                    onPick(x.symbol);
+                    setOpen(false);
+                    setQ("");
+                  }}
+                >
+                  <span className="picker-name">
+                    <CoinIcon coin={x.symbol} size={20} logoUri={x.logoUri} />
+                    <span>
+                      {x.symbol} <span className="faint small">{x.maxLeverage}×</span>
+                    </span>
+                  </span>
                   <span className="num">{fmtPx(p)}</span>
                   <span className={`num small ${tone(c)}`}>{fmtPct(c)}</span>
                 </button>

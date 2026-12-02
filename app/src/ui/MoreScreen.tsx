@@ -1,13 +1,11 @@
 import type { Tab } from "../App";
 
 const ROWS: { tab: Tab; label: string; text: string }[] = [
-  { tab: "explore", label: "Explore", text: "Live minutes and whether your trades were counted" },
-  { tab: "bots", label: "Bots", text: "Mine with your own bot" },
-  { tab: "tokenomics", label: "Tokenomics", text: "Supply, mining, the vault and fees" },
-  { tab: "referrals", label: "Referrals", text: "Your code and your USDC rewards" },
+  { tab: "explore", label: "Explore", text: "Live minutes and verified Solana fills" },
+  { tab: "bots", label: "Bots", text: "Mine with your own Solana bot" },
+  { tab: "tokenomics", label: "Tokenomics", text: "5M supply cap, mining, the vault, and buybacks" },
 ];
 
-/** The phone's More tab: what does not fit on the bottom bar. */
 export function MoreScreen({ onTab }: { onTab(t: Tab): void }) {
   return (
     <section>

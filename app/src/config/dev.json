@@ -1,9 +1,15 @@
 {
-  "network": "testnet",
-  "hyperEvmRpc": "https://rpc.hyperliquid-testnet.xyz/evm",
-  "arbitrumRpc": "https://sepolia-rollup.arbitrum.io/rpc",
-  "ethereumRpc": "https://ethereum-sepolia-rpc.publicnode.com",
-  "withdrawEnabled": true,
-  "solanaEnabled": true,
-  "solanaRpc": "https://api.devnet.solana.com"
+  "cluster": "mainnet-beta",
+  "solanaRpc": "https://solana-rpc.publicnode.com",
+  "phoenixApi": "https://perp-api.phoenix.trade",
+  "phoenixWs": "wss://perp-api.phoenix.trade/v1/ws",
+  "builder": "J4neU4GrwodjRAaLkrpct4kmmjCAU29rYG3Dc2prPGdE",
+  "builderFeeBps": 5,
+  "programId": "DWLhbQ761JnKRogV9fuRfJ9uv5tPBWTPp1k1xiH57SZ6",
+  "hloMint": "BAFW1pK9r7nqdTTKTjX9Y8L6wGVvALXwaqX5LPsAHVXK",
+  "usdcMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  "rewardsBase": "http://localhost:5173/rewards-local/",
+  "jupiterApi": "https://api.jup.ag/swap/v1",
+  "popOdds": 60,
+  "withdrawEnabled": true
 }
