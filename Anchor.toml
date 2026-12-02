@@ -1,0 +1,22 @@
+[toolchain]
+anchor_version = "0.32.1"
+
+[features]
+resolution = true
+skip-lint = false
+
+[programs.localnet]
+hlo = "DWLhbQ761JnKRogV9fuRfJ9uv5tPBWTPp1k1xiH57SZ6"
+
+[programs.mainnet]
+hlo = "DWLhbQ761JnKRogV9fuRfJ9uv5tPBWTPp1k1xiH57SZ6"
+
+[registry]
+url = "https://api.apr.dev"
+
+[provider]
+cluster = "localnet"
+wallet = "~/.config/solana/id.json"
+
+[scripts]
+test = "npx tsx --test programs/hlo/tests/*.test.ts"
