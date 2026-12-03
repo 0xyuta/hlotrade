@@ -20,7 +20,7 @@ export function MoreScreen({
           <span>
             <strong>Get Free $1,000 Play Dollars</strong>
             <br />
-            <span className="muted small">Claim free Devnet dollars to test creating and joining bets</span>
+            <span className="muted small">Claim free Devnet dollars to test creating and joining predictions</span>
           </span>
           <span className="muted" aria-hidden="true">›</span>
         </button>
@@ -45,7 +45,7 @@ export function MoreScreen({
         <span>
           <strong>Tokenomics</strong>
           <br />
-          <span className="muted small">5M supply cap, loser rewards, the vault, and hourly buyback burns</span>
+          <span className="muted small">5M supply cap, missed-call HLO mining, the vault, and hourly buyback burns</span>
         </span>
         <span className="muted" aria-hidden="true">›</span>
       </button>

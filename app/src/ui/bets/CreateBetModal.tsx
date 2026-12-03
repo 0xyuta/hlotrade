@@ -142,13 +142,13 @@ export function CreateBetModal({
       if (targetPrice1e6 <= 0n) return "Enter a target price above $0.";
       return null;
     }
-    if (!customTitle.trim()) return "Write a short question for your bet.";
+    if (!customTitle.trim()) return "Write a short question for your prediction.";
     if (customTitle.trim().length > 96) return "Keep the question under 96 characters.";
     const seen = new Set<string>();
     for (let i = 0; i < refCount; i++) {
       const r = activeRefs[i];
       if (!BASE58_RE.test(r)) return `Enter a valid Solana wallet address for Referee #${i + 1}.`;
-      if (user && r === user) return "You cannot be the referee for your own bet.";
+      if (user && r === user) return "You cannot be the referee for your own prediction.";
       if (seen.has(r)) return "Each referee wallet must be unique.";
       seen.add(r);
     }
@@ -156,7 +156,7 @@ export function CreateBetModal({
   }
 
   function validateStep2(): string | null {
-    if (stakeMicro < 1_000_000n) return "Minimum bet amount is $1.";
+    if (stakeMicro < 1_000_000n) return "Minimum stake is $1.";
     return null;
   }
 
@@ -178,7 +178,7 @@ export function CreateBetModal({
   async function submitBet() {
     setErr(null);
     if (!user) {
-      setErr("Connect your wallet to create this bet.");
+      setErr("Connect your wallet to create this prediction.");
       return;
     }
     const p1 = validateStep1();
@@ -193,7 +193,7 @@ export function CreateBetModal({
     setSubmitting(true);
     try {
       const betsCfg = await fetchBetsConfig(cfg.solanaRpc, cfg.betsProgramId);
-      if (!betsCfg) throw new Error("Bets program is not initialized on this network.");
+      if (!betsCfg) throw new Error("Prediction program is not initialized on this network.");
       const nextBetId = betsCfg.nextBetId;
       const nowSec = BigInt(Math.floor(Date.now() / 1000));
       const lockOffset =
@@ -283,12 +283,12 @@ export function CreateBetModal({
     };
 
     return (
-      <Modal title="Bet Ready! Send This Link to Your Friend" onClose={() => onCreated(created.betId)} className="modal-wide">
+      <Modal title="Prediction Ready! Send This Link to Your Friend" onClose={() => onCreated(created.betId)} className="modal-wide">
         <div className="celebrate-card">
           <div className="celebrate-badge">Locked in on Solana</div>
           <h3 style={{ margin: "6px 0 4px", fontSize: 19 }}>{created.title}</h3>
           <p className="muted" style={{ margin: "0 0 14px" }}>
-            You backed <strong>{creatorSide.toUpperCase()}</strong> with <strong>{fmtUsdChip(stakeMicro)}</strong>. Share this link or card in iMessage, WhatsApp, Telegram, or X so your friend can take {opp}.
+            You backed <strong>{creatorSide.toUpperCase()}</strong> with <strong>{fmtUsdChip(stakeMicro)}</strong>. Share this link or card in iMessage, WhatsApp, Telegram, or X so your friend can back {opp}.
           </p>
 
           <div className="share-link-box" style={{ marginBottom: 14 }}>
@@ -323,7 +323,7 @@ export function CreateBetModal({
               className="btn primary wide"
               onClick={() => onCreated(created.betId)}
             >
-              Open Bet Page
+              Open Prediction Page
             </button>
           </div>
 
@@ -342,12 +342,12 @@ export function CreateBetModal({
   const lowBalance = Boolean(user && stakeMicro > 0n && balance < stakeMicro);
 
   return (
-    <Modal title="Start a Bet" onClose={onClose} className="modal-wide">
+    <Modal title="New Prediction" onClose={onClose} className="modal-wide">
       <div className="wizard-steps" aria-label={`Step ${step} of 3`}>
         {[1, 2, 3].map((n) => (
           <div key={n} className={`wizard-step ${step === n ? "on" : step > n ? "done" : ""}`}>
             <span className="wizard-dot">{n}</span>
-            <span>{n === 1 ? "Pick your bet" : n === 2 ? "Format & amount" : "Review & create"}</span>
+            <span>{n === 1 ? "Pick your prediction" : n === 2 ? "Format & stake" : "Review & create"}</span>
           </div>
         ))}
       </div>
@@ -363,7 +363,7 @@ export function CreateBetModal({
                 setErr(null);
               }}
             >
-              <strong>Bet on a Live Price</strong>
+              <strong>Predict a Live Price</strong>
               <span className="muted small">Crypto, US stocks, gold &amp; more. Auto-settled automatically.</span>
             </button>
             <button
@@ -374,8 +374,8 @@ export function CreateBetModal({
                 setErr(null);
               }}
             >
-              <strong>Bet on Anything With Friends</strong>
-              <span className="muted small">Sports, fitness, group dares. Settled by handshake or a trusted referee.</span>
+              <strong>Predict Anything With Friends</strong>
+              <span className="muted small">Sports, fitness, group calls. Settled by handshake or a trusted referee.</span>
             </button>
           </div>
 
@@ -483,7 +483,7 @@ export function CreateBetModal({
           ) : (
             <div className="wizard-section">
               <div className="field">
-                <label htmlFor="friend-question-input">What are you betting on? (max 96 characters)</label>
+                <label htmlFor="friend-question-input">What are you predicting? (max 96 characters)</label>
                 <input
                   id="friend-question-input"
                   className="input sans-input"
@@ -509,7 +509,7 @@ export function CreateBetModal({
               <div className="field" style={{ marginTop: 12 }}>
                 <label>Trusted friend (Referee)</label>
                 <p className="muted small" style={{ margin: "0 0 6px" }}>
-                  Only steps in if you disagree — referees can&apos;t join the bet.
+                  Only steps in if you disagree — referees can&apos;t join the prediction.
                 </p>
                 <div className="seg" style={{ marginBottom: 8, maxWidth: 260 }}>
                   <button type="button" className={refCount === 1 ? "on" : ""} onClick={() => setRefCount(1)}>
@@ -582,8 +582,8 @@ export function CreateBetModal({
                 className={`choice-card ${format === "duel" ? "on" : ""}`}
                 onClick={() => setFormat("duel")}
               >
-                <strong>1-on-1 Bet</strong>
-                <span className="muted small">You put up an amount; one friend matches the exact other side.</span>
+                <strong>1-on-1 Matchup</strong>
+                <span className="muted small">You put up a stake; one friend matches the exact other side.</span>
               </button>
               <button
                 type="button"
@@ -591,20 +591,20 @@ export function CreateBetModal({
                 onClick={() => setFormat("group")}
               >
                 <strong>Group Pool</strong>
-                <span className="muted small">Anyone in your group chat can back YES or NO for any amount ($1+).</span>
+                <span className="muted small">Anyone in your group chat can back YES or NO for any stake ($1+).</span>
               </button>
             </div>
           </div>
 
           <div className="field" style={{ marginTop: 12 }}>
-            <label>Which side are you taking?</label>
+            <label>Which side are you calling?</label>
             <div className="side-pick-grid">
               <button
                 type="button"
                 className={`side-pick yes ${creatorSide === "yes" ? "on" : ""}`}
                 onClick={() => setCreatorSide("yes")}
               >
-                <strong>YES</strong>
+                <strong>Predict YES</strong>
                 <span className="small">It happens</span>
               </button>
               <button
@@ -612,7 +612,7 @@ export function CreateBetModal({
                 className={`side-pick no ${creatorSide === "no" ? "on" : ""}`}
                 onClick={() => setCreatorSide("no")}
               >
-                <strong>NO</strong>
+                <strong>Predict NO</strong>
                 <span className="small">It doesn&apos;t happen</span>
               </button>
             </div>
@@ -620,7 +620,7 @@ export function CreateBetModal({
 
           <div className="field" style={{ marginTop: 12 }}>
             <div className="row between">
-              <label htmlFor="bet-amount-input">Your amount ($)</label>
+              <label htmlFor="bet-amount-input">Your stake ($)</label>
               {user && <span className="muted small">Balance: ${fmtUsdc(balance)}</span>}
             </div>
             <div className="row wrap" style={{ marginBottom: 8 }}>
@@ -688,7 +688,7 @@ export function CreateBetModal({
         <div className="wizard-body">
           <div className="review-card">
             <div className="row between wrap" style={{ marginBottom: 6 }}>
-              <span className="pill pill-brand">{format === "duel" ? "1-on-1 Bet" : "Group Pool"}</span>
+              <span className="pill pill-brand">{format === "duel" ? "1-on-1 Matchup" : "Group Pool"}</span>
               <span className="pill pill-plain">
                 {mode === "price" ? "Live Price (Auto)" : "Trusted Friend (Referee)"}
               </span>
@@ -696,11 +696,11 @@ export function CreateBetModal({
             <h3 style={{ margin: "6px 0 10px", fontSize: 18 }}>{computedTitle}</h3>
             <p className="review-summary">
               {format === "duel"
-                ? `You're putting ${fmtUsdChip(stakeMicro)} on ${creatorSide.toUpperCase()}. Winner takes ${fmtUsdChip(duelWinnerTakes)} (2% fee). Unmatched bets refund 99%. If you lose, you still earn HLO.`
-                : `You're starting a Group Pool with ${fmtUsdChip(stakeMicro)} on ${creatorSide.toUpperCase()}. Winning side splits 98% of the pot (2% fee). One-sided pools refund 99%. Losers still earn HLO.`}
+                ? `You're backing ${creatorSide.toUpperCase()} with ${fmtUsdChip(stakeMicro)}. Winner takes ${fmtUsdChip(duelWinnerTakes)} (2% fee). Unmatched predictions refund 99%. If your call misses, you still mine HLO.`
+                : `You're starting a Group Pool with ${fmtUsdChip(stakeMicro)} on ${creatorSide.toUpperCase()}. Winning side splits 98% of the pot (2% fee). One-sided pools refund 99%. Missed calls mine HLO.`}
             </p>
             <div className="stat">
-              <span className="k">Your side</span>
+              <span className="k">Your call</span>
               <span className={`v ${creatorSide === "yes" ? "up" : "down"}`}>{creatorSide.toUpperCase()}</span>
             </div>
             <div className="stat">
@@ -715,7 +715,7 @@ export function CreateBetModal({
 
           {!user && (
             <div className="faucet-inline" style={{ marginTop: 12 }}>
-              <span>Connect your Solana wallet to lock in this bet.</span>
+              <span>Connect your Solana wallet to lock in this prediction.</span>
               {wallets.length > 0 ? (
                 <button
                   type="button"
@@ -757,7 +757,7 @@ export function CreateBetModal({
             disabled={submitting || !user}
             onClick={() => void submitBet()}
           >
-            {submitting ? "Creating bet…" : `Lock ${fmtUsdChip(stakeMicro)} & Create Bet`}
+            {submitting ? "Creating…" : `Lock ${fmtUsdChip(stakeMicro)} & Create Prediction`}
           </button>
         )}
       </div>

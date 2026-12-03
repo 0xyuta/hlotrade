@@ -23,7 +23,8 @@ const BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const TOKEN_PROGRAM_ID = address("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 const ASSOCIATED_TOKEN_PROGRAM_ID = address("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
 const SYSTEM_PROGRAM_ID = address("11111111111111111111111111111111");
-const DEFAULT_DEVNET_RPC = "https://solana-devnet.api.onfinality.io/public";
+const DEFAULT_DEVNET_RPC = "https://api.devnet.solana.com";
+const FALLBACK_DEVNET_RPC = "https://solana-devnet.api.onfinality.io/public";
 const FAUCET_AMOUNT_USD = 1_000;
 const FAUCET_AMOUNT_ATOMIC = 1_000_000_000n; // 1,000 * 10^6
 
@@ -249,8 +250,23 @@ export async function handleDevnetFaucet(
         ),
       };
     } else {
-      rpc = createSolanaRpc(env.DEVNET_RPC_URL || DEFAULT_DEVNET_RPC);
-      latestBlockhash = (await rpc.getLatestBlockhash({ commitment: "confirmed" }).send()).value;
+      const candidates = [DEFAULT_DEVNET_RPC, env.DEVNET_RPC_URL || FALLBACK_DEVNET_RPC].filter(
+        (v, i, a) => Boolean(v) && a.indexOf(v) === i,
+      );
+      let bh: { blockhash: Blockhash; lastValidBlockHeight: bigint } | null = null;
+      let lastErr: unknown;
+      for (const url of candidates) {
+        try {
+          const candidateRpc = createSolanaRpc(url);
+          bh = (await candidateRpc.getLatestBlockhash({ commitment: "confirmed" }).send()).value;
+          rpc = candidateRpc;
+          break;
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+      if (!bh) throw lastErr ?? new Error("Could not fetch Devnet blockhash.");
+      latestBlockhash = bh;
     }
 
     const ixs = [

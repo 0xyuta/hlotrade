@@ -14,7 +14,7 @@ export function FaucetModal({ onClose }: { onClose(): void }) {
   return (
     <Modal title="Free Play Dollars (Devnet Demo)" onClose={onClose}>
       <p className="card-sub" style={{ marginTop: 0 }}>
-        Try creating or joining bets with zero real money. We&apos;ll send $1,000 free Devnet play dollars straight to your Solana wallet.
+        Try creating or joining predictions with zero real money. We&apos;ll send $1,000 free Devnet play dollars straight to your Solana wallet.
       </p>
 
       {!user ? (

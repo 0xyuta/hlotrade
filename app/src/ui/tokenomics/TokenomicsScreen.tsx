@@ -57,7 +57,7 @@ export function TokenomicsScreen() {
   const addresses: { name: string; addr: string; kind: "token" | "account" }[] = [
     { name: "HLO SPL Mint", addr: cfg.hloMint, kind: "token" },
     { name: "HLO Program", addr: cfg.programId, kind: "account" },
-    { name: "Bets Program", addr: cfg.betsProgramId, kind: "account" },
+    { name: "Escrow Program", addr: cfg.betsProgramId, kind: "account" },
     ...(chain
       ? [
           { name: "Global Config", addr: chain.configPda, kind: "account" as const },
@@ -77,7 +77,7 @@ export function TokenomicsScreen() {
           <span className="pill pill-brand">Model A Smooth · Net-Deflationary</span>
         </div>
         <p className="card-sub">
-          Win the pot, or earn HLO when a bet misses. Hard capped at {fmtHlo(MAX_SUPPLY, 0)} HLO ({HLO_DECIMALS} decimals) with two clean, separate flows: 2% settled bet fees fund hourly buyback-burns, while newly minted HLO goes strictly to losing bettors and the vault.
+          Win the pot, or mine HLO when your call misses. Hard capped at {fmtHlo(MAX_SUPPLY, 0)} HLO ({HLO_DECIMALS} decimals) with two clean, separate flows: 2% settled prediction fees fund hourly buyback-burns, while newly minted HLO goes strictly to missed calls and the vault.
         </p>
 
         <div className="token-ca">
@@ -100,9 +100,9 @@ export function TokenomicsScreen() {
               <span className="pill pill-good">Bucket 1 · Settled Fees</span>
               <span className="muted small">Hourly Cron (zero instant buyback)</span>
             </div>
-            <h3 className="card-h" style={{ margin: "4px 0 8px" }}>2% Settled Bet Fees → Buyback &amp; Burn</h3>
+            <h3 className="card-h" style={{ margin: "4px 0 8px" }}>2% Settled Prediction Fees → Buyback &amp; Burn</h3>
             <p className="muted small" style={{ margin: "0 0 10px" }}>
-              Every finished bet takes a flat 2% fee (winners split 98%). Fees sweep on an hourly cron — never mid-bet — to prevent sandwich attacks.
+              Every finished prediction takes a flat 2% fee (winners split 98%). Fees sweep on an hourly cron — never mid-settlement — to prevent sandwich attacks.
             </p>
             <div className="stat">
               <span className="k">Treasury / ops</span>
@@ -126,16 +126,16 @@ export function TokenomicsScreen() {
               <span className="pill pill-brand">Bucket 2 · New Emissions</span>
               <span className="muted small">{epochLabel}</span>
             </div>
-            <h3 className="card-h" style={{ margin: "4px 0 8px" }}>Newly Minted HLO → Losers &amp; The Vault Only</h3>
+            <h3 className="card-h" style={{ margin: "4px 0 8px" }}>Newly Minted HLO → Missed Calls &amp; The Vault Only</h3>
             <p className="muted small" style={{ margin: "0 0 10px" }}>
-              Only losing bettors earn new HLO, scaling smoothly with settled fees and capped cleanly per hour. Quiet rounds mint zero HLO.
+              Only missed calls on settled predictions mine new HLO, scaling smoothly with settled fees and capped cleanly per hour. Quiet rounds mint zero HLO.
             </p>
             <div className="stat">
               <span className="k">Hard supply cap</span>
               <span className="v">{fmtHlo(MAX_SUPPLY, 0)} HLO ({fmtHlo(POOL_RESERVE, 0)} pool seed)</span>
             </div>
             <div className="stat">
-              <span className="k">Hourly loser cap</span>
+              <span className="k">Hourly mining cap</span>
               <span className="v up">Up to {fmtHlo(MAX_EPOCH_EMISSION, 1)} HLO/hr (1,500/day)</span>
             </div>
             <div className="stat">
@@ -201,9 +201,9 @@ export function TokenomicsScreen() {
         <h3 className="card-h">How Money &amp; HLO Flow</h3>
         <div className="flows">
           <div className="flow">
-            <span className="flow-box">Settled bet (2% fee)</span>
+            <span className="flow-box">Settled prediction (2% fee)</span>
             <span className="flow-arrow">→</span>
-            <span className="flow-box">Losers earn up to 62.5 HLO/hr + 6.25 HLO to the vault</span>
+            <span className="flow-box">Missed calls mine up to 62.5 HLO/hr + 6.25 HLO to the vault</span>
             <span className="flow-arrow">→</span>
             <span className="flow-box">Blockhash check (1 in {cfg.popOdds} vault pops)</span>
             <span className="flow-arrow">→</span>

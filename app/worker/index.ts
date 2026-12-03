@@ -23,7 +23,7 @@ const api = (status: number, error: string) =>
   });
 
 const SAFE_R2_KEY_RE = /^[a-z0-9/_-]+\.json$/i;
-const BET_PAGE_RE = /^\/bet\/([1-9]\d{0,17})\/?$/;
+const BET_PAGE_RE = /^\/(?:predict|bet)\/([1-9]\d{0,17})\/?$/;
 const ACTION_BET_RE = /^\/api\/actions\/bet\/([^/]+)\/?$/;
 
 async function serveRewardsObject(pathname: string, env: Env): Promise<Response> {

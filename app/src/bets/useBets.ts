@@ -189,7 +189,7 @@ function r2JsonToBetView(raw: Record<string, unknown>): BetView {
 }
 
 export function betShareUrl(appOrigin: string, betId: bigint | string): string {
-  return `${appOrigin.replace(/\/$/, "")}/bet/${betId.toString()}`;
+  return `${appOrigin.replace(/\/$/, "")}/predict/${betId.toString()}`;
 }
 
 export function fmtUsdChip(microUsdc: bigint): string {

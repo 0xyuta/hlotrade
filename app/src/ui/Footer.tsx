@@ -4,7 +4,7 @@ const GITHUB_URL = "https://github.com/0xyuta/hlotrade";
 export function Footer() {
   return (
     <footer className="footer">
-      <span>HLO on Solana · independent social bets interface, not affiliated with any exchange</span>
+      <span>HLO on Solana · independent social prediction interface, not affiliated with any exchange</span>
       <span className="footer-links">
         <a href={X_URL} target="_blank" rel="noreferrer" aria-label="HLO on X" title="HLO on X">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">

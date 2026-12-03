@@ -76,6 +76,7 @@ export interface WorkerBetSummary {
   comparator: "gte" | "lt";
   winningSide: "none" | "yes" | "no";
   referees: string[];
+  positions?: { user: string; side: string; amount: string }[];
 }
 
 export interface ActionsDeps {
@@ -205,7 +206,33 @@ async function checkPositionExistsDefault(betId: bigint, account: string, env: E
   return false;
 }
 
-async function fetchLatestBlockhashDefault(env: Env): Promise<{ blockhash: Blockhash; lastValidBlockHeight: bigint }> {
+async function readR2FreshBlockhash(
+  env: Env,
+  nowSec: number,
+): Promise<{ blockhash: Blockhash; lastValidBlockHeight: bigint } | null> {
+  if (!env.REGISTRY?.get) return null;
+  const r2Key = `${env.HLO_NETWORK === "solana" ? "mainnet-beta" : "devnet"}/blockhash.json`;
+  try {
+    const obj = await env.REGISTRY.get(r2Key);
+    if (!obj) return null;
+    const text = typeof obj.text === "function" ? await obj.text() : obj.body ? await new Response(obj.body).text() : null;
+    if (!text) return null;
+    const j = JSON.parse(text) as { blockhash?: string; lastValidBlockHeight?: string | number; updatedAt?: number };
+    if (!j.blockhash || !BASE58_RE.test(j.blockhash)) return null;
+    if (typeof j.updatedAt === "number" && nowSec - j.updatedAt > 65) return null;
+    return {
+      blockhash: j.blockhash as Blockhash,
+      lastValidBlockHeight: BigInt(String(j.lastValidBlockHeight ?? "0")),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchLatestBlockhashDefault(
+  env: Env,
+  nowSec: number = Math.floor(Date.now() / 1000),
+): Promise<{ blockhash: Blockhash; lastValidBlockHeight: bigint }> {
   let lastErr: unknown;
   for (const url of rpcCandidates(env)) {
     try {
@@ -215,50 +242,60 @@ async function fetchLatestBlockhashDefault(env: Env): Promise<{ blockhash: Block
       lastErr = e;
     }
   }
+  const cached = await readR2FreshBlockhash(env, nowSec);
+  if (cached) return cached;
   throw lastErr ?? new Error("Could not fetch fresh blockhash from Solana Devnet RPC.");
 }
 
-/** Loads bet summary from R2 `devnet/bets/<id>.json` with automatic live RPC fallback. */
+async function loadBetSummaryFromR2Only(betId: bigint, env: Env): Promise<WorkerBetSummary | null> {
+  const r2Key = `${env.HLO_NETWORK === "solana" ? "mainnet-beta" : "devnet"}/bets/${betId.toString()}.json`;
+  if (!env.REGISTRY?.get) return null;
+  try {
+    const obj = await env.REGISTRY.get(r2Key);
+    if (!obj) return null;
+    const text = typeof obj.text === "function" ? await obj.text() : obj.body ? await new Response(obj.body).text() : null;
+    if (!text) return null;
+    const j = JSON.parse(text) as Record<string, unknown>;
+    const rawPositions = Array.isArray(j.positions) ? (j.positions as { user?: unknown; side?: unknown; amount?: unknown }[]) : [];
+    return {
+      betId: BigInt(String(j.betId ?? betId)),
+      title: String(j.title ?? `Prediction #${betId}`),
+      format: j.format === "group" ? "group" : "duel",
+      mode: j.mode === "referee" ? "referee" : "price",
+      status: (j.status as WorkerBetSummary["status"]) ?? "open",
+      creator: String(j.creator ?? ""),
+      creatorSide: j.creatorSide === "no" ? "no" : "yes",
+      duelStake: BigInt(String(j.duelStake ?? "0")),
+      yesTotal: BigInt(String(j.yesTotal ?? "0")),
+      noTotal: BigInt(String(j.noTotal ?? "0")),
+      yesCount: Number(j.yesCount ?? 0),
+      noCount: Number(j.noCount ?? 0),
+      lockTime: Number(j.lockTime ?? 0),
+      expiryTime: Number(j.expiryTime ?? 0),
+      marketSymbol: String(j.marketSymbol ?? ""),
+      targetPrice1e6: BigInt(String(j.targetPrice1e6 ?? "0")),
+      comparator: j.comparator === "lt" ? "lt" : "gte",
+      winningSide: j.winningSide === "yes" ? "yes" : j.winningSide === "no" ? "no" : "none",
+      referees: Array.isArray(j.referees) ? (j.referees as string[]) : [],
+      positions: rawPositions.map((p) => ({
+        user: String(p.user ?? ""),
+        side: String(p.side ?? ""),
+        amount: String(p.amount ?? "0"),
+      })),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Loads prediction summary from R2 `devnet/bets/<id>.json` with automatic live RPC fallback. */
 export async function loadBetSummaryForWorker(
   betId: bigint,
   env: Env,
   deps: ActionsDeps = {},
 ): Promise<WorkerBetSummary | null> {
-  const r2Key = `${env.HLO_NETWORK === "solana" ? "mainnet-beta" : "devnet"}/bets/${betId.toString()}.json`;
-  if (env.REGISTRY?.get) {
-    try {
-      const obj = await env.REGISTRY.get(r2Key);
-      if (obj) {
-        const text = typeof obj.text === "function" ? await obj.text() : obj.body ? await new Response(obj.body).text() : null;
-        if (text) {
-          const j = JSON.parse(text) as Record<string, unknown>;
-          return {
-            betId: BigInt(String(j.betId ?? betId)),
-            title: String(j.title ?? `Bet #${betId}`),
-            format: j.format === "group" ? "group" : "duel",
-            mode: j.mode === "referee" ? "referee" : "price",
-            status: (j.status as WorkerBetSummary["status"]) ?? "open",
-            creator: String(j.creator ?? ""),
-            creatorSide: j.creatorSide === "no" ? "no" : "yes",
-            duelStake: BigInt(String(j.duelStake ?? "0")),
-            yesTotal: BigInt(String(j.yesTotal ?? "0")),
-            noTotal: BigInt(String(j.noTotal ?? "0")),
-            yesCount: Number(j.yesCount ?? 0),
-            noCount: Number(j.noCount ?? 0),
-            lockTime: Number(j.lockTime ?? 0),
-            expiryTime: Number(j.expiryTime ?? 0),
-            marketSymbol: String(j.marketSymbol ?? ""),
-            targetPrice1e6: BigInt(String(j.targetPrice1e6 ?? "0")),
-            comparator: j.comparator === "lt" ? "lt" : "gte",
-            winningSide: j.winningSide === "yes" ? "yes" : j.winningSide === "no" ? "no" : "none",
-            referees: Array.isArray(j.referees) ? (j.referees as string[]) : [],
-          };
-        }
-      }
-    } catch {
-      // Fall through to live on-chain RPC
-    }
-  }
+  const fromR2 = await loadBetSummaryFromR2Only(betId, env);
+  if (fromR2) return fromR2;
   const onChain = await (deps.fetchBetOnChain ?? fetchBetOnChainDefault)(betId, env);
   return onChain ? accountToSummary(onChain) : null;
 }
@@ -273,6 +310,8 @@ export function handleActionsManifest(request: Request): Response {
     200,
     {
       rules: [
+        { pathPattern: "/predict/*", apiPath: "/api/actions/bet/*" },
+        { pathPattern: "/predict/**", apiPath: "/api/actions/bet/**" },
         { pathPattern: "/bet/*", apiPath: "/api/actions/bet/*" },
         { pathPattern: "/bet/**", apiPath: "/api/actions/bet/**" },
       ],
@@ -301,7 +340,7 @@ export async function handleBetAction(
 ): Promise<Response> {
   if (request.method === "OPTIONS") return actionsOptionsResponse();
   if (!BET_ID_RE.test(betIdStr)) {
-    return actionsJsonResponse(400, { message: "Invalid bet ID." });
+    return actionsJsonResponse(400, { message: "Invalid prediction ID." });
   }
   const betId = BigInt(betIdStr);
   const nowSec = (deps.nowSec ?? (() => Math.floor(Date.now() / 1000)))();
@@ -313,13 +352,13 @@ export async function handleBetAction(
     try {
       bet = await loadBetSummaryForWorker(betId, env, deps);
     } catch {
-      return actionsJsonResponse(502, { message: "Could not load bet details right now." });
+      return actionsJsonResponse(502, { message: "Could not load prediction details right now." });
     }
-    if (!bet) return actionsJsonResponse(404, { message: `Bet #${betIdStr} not found.` });
+    if (!bet) return actionsJsonResponse(404, { message: `Prediction #${betIdStr} not found.` });
 
     const totalPot = bet.yesTotal + bet.noTotal;
     const isOpenNow = bet.status === "open" && nowSec < bet.lockTime;
-    const kindText = bet.format === "duel" ? "1-on-1 Bet" : "Group Pool";
+    const kindText = bet.format === "duel" ? "1-on-1 Matchup" : "Group Pool";
     const settleText = bet.mode === "price" ? `Live ${bet.marketSymbol} price (auto-settled)` : "Friend-refereed";
 
     if (!isOpenNow) {
@@ -335,7 +374,7 @@ export async function handleBetAction(
         type: "action",
         icon,
         title: bet.title,
-        description: `${kindText} · ${fmtDollars(totalPot)} pot · ${settleText}. Win the pot, or earn HLO.`,
+        description: `${kindText} · ${fmtDollars(totalPot)} pot · ${settleText}. Win the pot, or mine HLO.`,
         label,
         disabled: true,
       });
@@ -349,13 +388,13 @@ export async function handleBetAction(
         type: "action",
         icon,
         title: bet.title,
-        description: `1-on-1 Bet · Creator backed ${bet.creatorSide.toUpperCase()} with ${stakeLabel}. ${settleText}. Winner takes 98% of the pot; if you lose, you still earn HLO.`,
-        label: `Take ${oppSide.toUpperCase()} (${stakeLabel})`,
+        description: `1-on-1 Matchup · Creator backed ${bet.creatorSide.toUpperCase()} with ${stakeLabel}. ${settleText}. Winner takes 98% of the pot; if your call misses, you still mine HLO.`,
+        label: `Back ${oppSide.toUpperCase()} (${stakeLabel})`,
         links: {
           actions: [
             {
               type: "transaction",
-              label: `Take ${oppSide.toUpperCase()} (${stakeLabel})`,
+              label: `Back ${oppSide.toUpperCase()} (${stakeLabel})`,
               href: `/api/actions/bet/${betIdStr}?side=${oppSide}&amount=${stakeParam}`,
             },
           ],
@@ -367,19 +406,19 @@ export async function handleBetAction(
       type: "action",
       icon,
       title: bet.title,
-      description: `Group Pool · ${fmtDollars(totalPot)} pot (${fmtDollars(bet.yesTotal)} YES / ${fmtDollars(bet.noTotal)} NO) · ${settleText}. Win the pot, or earn HLO.`,
+      description: `Group Pool · ${fmtDollars(totalPot)} pot (${fmtDollars(bet.yesTotal)} YES / ${fmtDollars(bet.noTotal)} NO) · ${settleText}. Win the pot, or mine HLO.`,
       label: "Join Pool",
       links: {
         actions: [
           {
             type: "transaction",
-            label: "Bet YES",
+            label: "Predict YES",
             href: `/api/actions/bet/${betIdStr}?side=yes&amount={amount}`,
             parameters: [{ name: "amount", label: "Amount in $ (min $1)", required: true }],
           },
           {
             type: "transaction",
-            label: "Bet NO",
+            label: "Predict NO",
             href: `/api/actions/bet/${betIdStr}?side=no&amount={amount}`,
             parameters: [{ name: "amount", label: "Amount in $ (min $1)", required: true }],
           },
@@ -411,43 +450,50 @@ export async function handleBetAction(
   }
   const sideNum = sideParam === "yes" ? SIDE_YES : SIDE_NO;
 
-  let onChainBet: BetAccountData | null;
+  let state: WorkerBetSummary | null = null;
+  let usedR2Fallback = false;
   try {
-    onChainBet = await (deps.fetchBetOnChain ?? fetchBetOnChainDefault)(betId, env);
+    const onChainBet = await (deps.fetchBetOnChain ?? fetchBetOnChainDefault)(betId, env);
+    state = onChainBet ? accountToSummary(onChainBet) : null;
   } catch {
-    return actionsJsonResponse(502, { message: "Could not read live bet state from Solana Devnet." });
+    // Public Devnet RPCs can rate-limit Cloudflare shared egress IPs; fall back to 10s-fresh R2 snapshot
+    state = await loadBetSummaryFromR2Only(betId, env);
+    usedR2Fallback = Boolean(state);
+    if (!state) {
+      return actionsJsonResponse(502, { message: "Could not read live prediction state from Solana Devnet." });
+    }
   }
-  if (!onChainBet) {
-    return actionsJsonResponse(404, { message: `Bet #${betIdStr} not found on-chain.` });
+  if (!state) {
+    return actionsJsonResponse(404, { message: `Prediction #${betIdStr} not found on-chain.` });
   }
 
-  if (onChainBet.status !== STATUS_OPEN) {
-    return actionsJsonResponse(400, { message: "This bet is no longer open to join." });
+  if (state.status !== "open") {
+    return actionsJsonResponse(400, { message: "This prediction is no longer open to join." });
   }
-  if (nowSec >= Number(onChainBet.lockTime)) {
-    return actionsJsonResponse(400, { message: "The join window for this bet has closed." });
+  if (nowSec >= state.lockTime) {
+    return actionsJsonResponse(400, { message: "The join window for this prediction has closed." });
   }
-  const activeRefs = onChainBet.referees.slice(0, onChainBet.refereeCount);
-  if (activeRefs.includes(address(caller))) {
-    return actionsJsonResponse(400, { message: "Referees cannot join bets they are judging." });
+  if (state.referees.includes(caller)) {
+    return actionsJsonResponse(400, { message: "Referees cannot join predictions they are judging." });
   }
 
   let amountMicro: bigint;
-  if (onChainBet.format === FORMAT_DUEL_1V1) {
-    if (caller === onChainBet.creator) {
-      return actionsJsonResponse(400, { message: "You created this 1-on-1 bet — send the link to a friend to take the other side." });
+  if (state.format === "duel") {
+    if (caller === state.creator) {
+      return actionsJsonResponse(400, { message: "You created this 1-on-1 matchup — send the link to a friend to take the other side." });
     }
-    if (sideNum === onChainBet.creatorSide) {
-      const opp = onChainBet.creatorSide === SIDE_YES ? "NO" : "YES";
-      return actionsJsonResponse(400, { message: `In a 1-on-1 bet, pick the opposite side (${opp}).` });
+    const creatorSideNum = state.creatorSide === "yes" ? SIDE_YES : SIDE_NO;
+    if (sideNum === creatorSideNum) {
+      const opp = creatorSideNum === SIDE_YES ? "NO" : "YES";
+      return actionsJsonResponse(400, { message: `In a 1-on-1 matchup, pick the opposite side (${opp}).` });
     }
     const parsed = parseDollarAmountToMicroUsdc(url.searchParams.get("amount"));
-    if (parsed !== null && parsed !== onChainBet.duelStake) {
+    if (parsed !== null && parsed !== state.duelStake) {
       return actionsJsonResponse(400, {
-        message: `1-on-1 bets require matching the exact stake (${fmtDollars(onChainBet.duelStake)}).`,
+        message: `1-on-1 matchups require matching the exact stake (${fmtDollars(state.duelStake)}).`,
       });
     }
-    amountMicro = onChainBet.duelStake;
+    amountMicro = state.duelStake;
   } else {
     const parsed = parseDollarAmountToMicroUsdc(url.searchParams.get("amount"));
     if (!parsed || parsed < 1_000_000n) {
@@ -456,13 +502,17 @@ export async function handleBetAction(
     amountMicro = parsed;
   }
 
-  const alreadyJoined = await (deps.checkPositionExists ?? checkPositionExistsDefault)(betId, caller, env);
+  const alreadyJoined = usedR2Fallback
+    ? Boolean(state.positions?.some((p) => p.user === caller))
+    : await (deps.checkPositionExists ?? checkPositionExistsDefault)(betId, caller, env);
   if (alreadyJoined) {
-    return actionsJsonResponse(400, { message: "This wallet has already joined this bet." });
+    return actionsJsonResponse(400, { message: "This wallet has already joined this prediction." });
   }
 
   try {
-    const latestBlockhash = await (deps.fetchLatestBlockhash ?? fetchLatestBlockhashDefault)(env);
+    const latestBlockhash = deps.fetchLatestBlockhash
+      ? await deps.fetchLatestBlockhash(env)
+      : await fetchLatestBlockhashDefault(env, nowSec);
     const joinIx = await buildJoinBetIx({
       user: address(caller),
       usdcMint: usdcMintForEnv(env),
@@ -480,13 +530,13 @@ export async function handleBetAction(
     );
     const compiled = compileTransaction(message);
     const wireBytes = new Uint8Array(txEnc.encode(compiled));
-    assertTxSizeWithinLimit(wireBytes, "Join bet transaction");
+    assertTxSizeWithinLimit(wireBytes, "Join prediction transaction");
     const txBase64 = b64Dec.decode(wireBytes);
 
     return actionsJsonResponse(200, {
       type: "transaction",
       transaction: txBase64,
-      message: `Joining "${onChainBet.title}" on ${sideParam.toUpperCase()} for ${fmtDollars(amountMicro)}.`,
+      message: `Backing ${sideParam.toUpperCase()} on "${state.title}" for ${fmtDollars(amountMicro)}.`,
     });
   } catch (e) {
     const msg = e instanceof Error ? e.message : "Could not build join transaction.";
@@ -502,27 +552,27 @@ function escapeHtmlAttr(s: string): string {
     .replace(/>/g, "&gt;");
 }
 
-/** Injects dynamic chat-friendly Open Graph & Twitter Card metadata into HTML for `GET /bet/:id`. */
+/** Injects dynamic chat-friendly Open Graph & Twitter Card metadata into HTML for `/predict/:id` and `/bet/:id`. */
 export function injectBetOgMeta(html: string, bet: WorkerBetSummary, origin: string): string {
   const cleanOrigin = origin.replace(/\/$/, "");
   const totalPot = bet.yesTotal + bet.noTotal;
-  const pageUrl = `${cleanOrigin}/bet/${bet.betId.toString()}`;
+  const pageUrl = `${cleanOrigin}/predict/${bet.betId.toString()}`;
   const ogImage = `${cleanOrigin}/og-default.png`;
 
   const ogTitle =
     bet.format === "duel" && bet.status === "open"
-      ? `Bet ${fmtDollars(bet.duelStake)}: ${bet.title} — HLO`
+      ? `Predict ${fmtDollars(bet.duelStake)}: ${bet.title} — HLO`
       : `${bet.title} (${fmtDollars(totalPot)} pot) — HLO`;
 
   const opp = bet.creatorSide === "yes" ? "NO" : "YES";
   const ogDesc =
     bet.status === "settled"
-      ? `${bet.winningSide.toUpperCase()} won the ${fmtDollars(totalPot)} pot! Win the pot, or earn HLO.`
+      ? `${bet.winningSide.toUpperCase()} won the ${fmtDollars(totalPot)} pot! Win the pot, or mine HLO.`
       : bet.status === "refunded"
-        ? `Bet refunded (99% returned) on HLO.`
+        ? `Prediction refunded (99% returned) on HLO.`
         : bet.format === "duel"
-          ? `1-on-1 bet · ${fmtDollars(bet.duelStake)} backed ${bet.creatorSide.toUpperCase()} · Take ${opp} on app.hlotrade.xyz. Win the pot, or earn HLO.`
-          : `Group pool · ${fmtDollars(totalPot)} pot (${fmtDollars(bet.yesTotal)} YES / ${fmtDollars(bet.noTotal)} NO). Win the pot, or earn HLO.`;
+          ? `1-on-1 matchup · ${fmtDollars(bet.duelStake)} backed ${bet.creatorSide.toUpperCase()} · Back ${opp} on app.hlotrade.xyz. Win the pot, or mine HLO.`
+          : `Group pool · ${fmtDollars(totalPot)} pot (${fmtDollars(bet.yesTotal)} YES / ${fmtDollars(bet.noTotal)} NO). Win the pot, or mine HLO.`;
 
   const eTitle = escapeHtmlAttr(ogTitle);
   const eDesc = escapeHtmlAttr(ogDesc);

@@ -207,7 +207,8 @@ describe("Cloudflare Worker Solana Actions v2 (Blinks) & OG unfurling", () => {
     expect(res.headers.get("Access-Control-Expose-Headers")).toContain("X-Action-Version");
     expect(res.headers.get("X-Action-Version")).toBe("2.2");
     const json = (await res.json()) as { rules: { pathPattern: string; apiPath: string }[] };
-    expect(json.rules[0]).toEqual({ pathPattern: "/bet/*", apiPath: "/api/actions/bet/*" });
+    expect(json.rules[0]).toEqual({ pathPattern: "/predict/*", apiPath: "/api/actions/bet/*" });
+    expect(json.rules).toContainEqual({ pathPattern: "/bet/*", apiPath: "/api/actions/bet/*" });
   });
 
   it("handles GET /api/actions/bet/:id for both 1-on-1 Duel and Group Pool with R2 & RPC fallback", async () => {
@@ -251,7 +252,7 @@ describe("Cloudflare Worker Solana Actions v2 (Blinks) & OG unfurling", () => {
     };
     expect(duelBody.icon).toBe("https://app.hlotrade.xyz/blink-icon.png");
     expect(duelBody.title).toBe("SOL above $160");
-    expect(duelBody.label).toBe("Take NO ($25)");
+    expect(duelBody.label).toBe("Back NO ($25)");
     expect(duelBody.links.actions[0].href).toBe("/api/actions/bet/7?side=no&amount=25");
 
     // Group Pool fallback directly to live on-chain RPC when R2 misses
@@ -279,8 +280,8 @@ describe("Cloudflare Worker Solana Actions v2 (Blinks) & OG unfurling", () => {
       links: { actions: { label: string; href: string; parameters?: { name: string }[] }[] };
     };
     expect(groupBody.links.actions).toHaveLength(2);
-    expect(groupBody.links.actions[0].label).toBe("Bet YES");
-    expect(groupBody.links.actions[1].label).toBe("Bet NO");
+    expect(groupBody.links.actions[0].label).toBe("Predict YES");
+    expect(groupBody.links.actions[1].label).toBe("Predict NO");
     expect(groupBody.links.actions[0].parameters?.[0].name).toBe("amount");
   });
 
@@ -366,12 +367,12 @@ describe("Cloudflare Worker Solana Actions v2 (Blinks) & OG unfurling", () => {
     };
     const html = `<!doctype html><html><head><title>HLO</title><meta property="og:title" content="Old" /></head><body></body></html>`;
     const injected = injectBetOgMeta(html, bet, "https://app.hlotrade.xyz");
-    expect(injected).toContain('content="https://app.hlotrade.xyz/bet/7"');
+    expect(injected).toContain('content="https://app.hlotrade.xyz/predict/7"');
     expect(injected).toContain('content="https://app.hlotrade.xyz/og-default.png"');
     expect(injected).toContain("&quot;SOL&quot; &lt;pass&gt;");
     expect(injected).toContain('name="twitter:card" content="summary_large_image"');
 
-    // End-to-end through worker `handle()` for GET /bet/7
+    // End-to-end through worker `handle()` for both GET /predict/7 and fallback GET /bet/7
     const env = makeWorkerEnv({
       "devnet/bets/7.json": JSON.stringify({
         ...bet,
@@ -382,11 +383,15 @@ describe("Cloudflare Worker Solana Actions v2 (Blinks) & OG unfurling", () => {
         targetPrice1e6: "160000000",
       }),
     });
-    const res = await handle(new Request("https://app.hlotrade.xyz/bet/7"), env, { country: "JP" });
+    const res = await handle(new Request("https://app.hlotrade.xyz/predict/7"), env, { country: "JP" });
     expect(res.status).toBe(200);
     const out = await res.text();
     expect(out).toContain("og:title");
-    expect(out).toContain("Bet $25:");
+    expect(out).toContain("Predict $25:");
+
+    const fallbackRes = await handle(new Request("https://app.hlotrade.xyz/bet/7"), env, { country: "JP" });
+    expect(fallbackRes.status).toBe(200);
+    expect(await fallbackRes.text()).toContain("Predict $25:");
   });
 });
 
@@ -400,26 +405,26 @@ describe("Friend-and-Family CreateBetModal & BetDetailScreen UI", () => {
       </ConfigProvider>,
     );
 
-    expect(screen.getByText("Bet on a Live Price")).toBeTruthy();
-    expect(screen.getByText("Bet on Anything With Friends")).toBeTruthy();
+    expect(screen.getByText("Predict a Live Price")).toBeTruthy();
+    expect(screen.getByText("Predict Anything With Friends")).toBeTruthy();
 
     // Switch to With Friends, pick an idea chip, and verify validation catches missing referee
-    fireEvent.click(screen.getByText("Bet on Anything With Friends"));
+    fireEvent.click(screen.getByText("Predict Anything With Friends"));
     fireEvent.click(screen.getByRole("button", { name: "Lakers win tonight" }));
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(screen.getByText(/valid Solana wallet address for Referee #1/i)).toBeTruthy();
 
     // Switch back to Live Price, advance to Step 2 and Step 3 Review
-    fireEvent.click(screen.getByText("Bet on a Live Price"));
+    fireEvent.click(screen.getByText("Predict a Live Price"));
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    expect(screen.getByText("1-on-1 Bet")).toBeTruthy();
+    expect(screen.getByText("1-on-1 Matchup")).toBeTruthy();
     expect(screen.getByText("Group Pool")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "$25" }));
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    expect(screen.getByText(/You're putting \$25 on YES/i)).toBeTruthy();
-    expect(screen.getByText(/Unmatched bets refund 99%/i)).toBeTruthy();
-    expect(screen.getByText(/If you lose, you still earn HLO/i)).toBeTruthy();
+    expect(screen.getByText(/You're backing YES with \$25/i)).toBeTruthy();
+    expect(screen.getByText(/Unmatched predictions refund 99%/i)).toBeTruthy();
+    expect(screen.getByText(/If your call misses, you still mine HLO/i)).toBeTruthy();
   });
 
   it("renders BetDetailScreen friend landing page with matchup, 4-step tracker, and collapsed On-Chain Proof drawer", () => {
@@ -432,7 +437,7 @@ describe("Friend-and-Family CreateBetModal & BetDetailScreen UI", () => {
     );
 
     expect(screen.getByRole("heading", { name: "SOL above $160" })).toBeTruthy();
-    expect(screen.getByText(/waiting for a friend to take/i)).toBeTruthy();
+    expect(screen.getByText(/waiting for a friend to back/i)).toBeTruthy();
     expect(screen.getByText("Waiting for Friend")).toBeTruthy();
     expect(screen.getByText("Locked In")).toBeTruthy();
     expect(screen.getByText("Checking Result")).toBeTruthy();

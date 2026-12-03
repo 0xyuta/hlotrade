@@ -23,7 +23,7 @@ export function VaultCard({ data }: { data: RewardsSnapshot }) {
         <span className="pill pill-brand">1 in {odds} active epochs</span>
       </div>
       <p className="card-sub">
-        Each active round adds 10% of loser HLO rewards (up to 6.25 HLO/hour) to the vault. Every active round checks the Solana blockhash; when the vault pops, 90% distributes across everyone holding loser vault points since the last pop.
+        Each active round adds 10% of missed-call HLO rewards (up to 6.25 HLO/hour) to the vault. Every active round checks the Solana blockhash; when the vault pops, 90% distributes across everyone holding vault points since the last pop.
       </p>
 
       <div style={{ margin: "10px 0 12px" }}>
@@ -32,12 +32,12 @@ export function VaultCard({ data }: { data: RewardsSnapshot }) {
       </div>
 
       <div className="stat">
-        <span className="k">Active loser points since last pop</span>
+        <span className="k">Active vault points since last pop</span>
         <span className="v">${fmtFeeUnits(pointsToDisplayMicroUsdc(pointsTotal, ver))}</span>
       </div>
       {data.yours && (
         <div className="stat">
-          <span className="k">Your loser vault points (share)</span>
+          <span className="k">Your vault points (share)</span>
           <span className="v">${fmtFeeUnits(pointsToDisplayMicroUsdc(userPoints, ver))} ({sharePct}%)</span>
         </div>
       )}

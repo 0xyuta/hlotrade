@@ -17,7 +17,7 @@
       "vars": {
         "HLO_NETWORK": "devnet",
         "DEVNET_USDC_MINT": "BnqRtDAgphc1FbyKAR2taC1gC12xZ7SJRUNjP5hnyXZf",
-        "DEVNET_RPC_URL": "https://solana-devnet.api.onfinality.io/public",
+        "DEVNET_RPC_URL": "https://api.devnet.solana.com",
         "DEVNET_BETS_PROGRAM_ID": "BV3VGoncgGL7k48M9N4MnTSdx5wskMiR7Prsy8tsvTwK",
         "PUBLIC_ORIGIN": "https://app.hlotrade.xyz"
       },

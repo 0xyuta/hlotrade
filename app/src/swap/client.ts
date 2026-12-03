@@ -260,7 +260,7 @@ export async function quoteSwap(args: {
   if (!config.raydiumPool) {
     return {
       kind: "unavailable",
-      reason: "The HLO / USDC liquidity pool is not live yet. You can still earn HLO rewards by placing bets.",
+      reason: "The HLO / USDC liquidity pool is not live yet. You can still mine HLO rewards through predictions.",
     };
   }
 

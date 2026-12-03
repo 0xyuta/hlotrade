@@ -97,10 +97,10 @@ export function BetDetailScreen({
     return (
       <section className="detail-wrap">
         <button type="button" className="btn small" onClick={onBack}>
-          ← All bets
+          ← All predictions
         </button>
         <div className="card" style={{ marginTop: 14 }}>
-          <p className="muted" style={{ margin: 0 }}>Loading bet #{betId.toString()}…</p>
+          <p className="muted" style={{ margin: 0 }}>Loading prediction #{betId.toString()}…</p>
         </div>
       </section>
     );
@@ -110,13 +110,13 @@ export function BetDetailScreen({
     return (
       <section className="detail-wrap">
         <button type="button" className="btn small" onClick={onBack}>
-          ← All bets
+          ← All predictions
         </button>
         <div className="card" style={{ marginTop: 14 }}>
-          <h2 className="card-h">Bet not found</h2>
-          <p className="muted">{error ?? "We couldn't find this bet on Devnet."}</p>
+          <h2 className="card-h">Prediction not found</h2>
+          <p className="muted">{error ?? "We couldn't find this prediction on Devnet."}</p>
           <button type="button" className="btn primary" onClick={onBack}>
-            Back to all bets
+            Back to all predictions
           </button>
         </div>
       </section>
@@ -195,15 +195,15 @@ export function BetDetailScreen({
 
   const tweetText = encodeURIComponent(
     bet.status === "settled"
-      ? `${bet.winningSide.toUpperCase()} won "${bet.title}" (${fmtUsdChip(bet.totalPot)} pot) on HLO! Win the pot, or earn HLO. ${shareUrl}`
-      : `Join this bet on HLO: "${bet.title}" (${fmtUsdChip(bet.totalPot)} pot). Win the pot, or earn HLO! ${shareUrl}`,
+      ? `${bet.winningSide.toUpperCase()} won "${bet.title}" (${fmtUsdChip(bet.totalPot)} pot) on HLO! Win the pot, or mine HLO. ${shareUrl}`
+      : `Join this prediction on HLO: "${bet.title}" (${fmtUsdChip(bet.totalPot)} pot). Win the pot, or mine HLO! ${shareUrl}`,
   );
 
   return (
     <section className="detail-wrap">
       <div className="row between wrap" style={{ marginBottom: 12 }}>
         <button type="button" className="btn small" onClick={onBack}>
-          ← All bets
+          ← All predictions
         </button>
         <div className="row">
           <button
@@ -231,7 +231,7 @@ export function BetDetailScreen({
       <article className="card detail-hero-card">
         <div className="row between wrap" style={{ marginBottom: 10 }}>
           <div className="row wrap">
-            <span className="pill pill-brand">{bet.format === "duel" ? "1-on-1 Bet" : "Group Pool"}</span>
+            <span className="pill pill-brand">{bet.format === "duel" ? "1-on-1 Matchup" : "Group Pool"}</span>
             <span className="pill pill-plain">
               {bet.mode === "price" ? `Live Price · ${bet.marketSymbol}` : "With Friends"}
             </span>
@@ -255,14 +255,14 @@ export function BetDetailScreen({
               <>
                 Creator backed{" "}
                 <span className={bet.creatorSide === "yes" ? "up-tag" : "down-tag"}>{bet.creatorSide.toUpperCase()}</span>{" "}
-                with <strong>{fmtUsdChip(bet.duelStake)}</strong> — waiting for a friend to take{" "}
+                with <strong>{fmtUsdChip(bet.duelStake)}</strong> — waiting for a friend to back{" "}
                 <strong>{oppSide.toUpperCase()}</strong>!
               </>
             )
           ) : (
             <>
               <strong>{fmtUsdChip(bet.totalPot)} pot</strong> across {bet.yesCount + bet.noCount}{" "}
-              {bet.yesCount + bet.noCount === 1 ? "person" : "people"} · Winner side splits 98% · Losers still earn HLO.
+              {bet.yesCount + bet.noCount === 1 ? "person" : "people"} · Winning side splits 98% · Missed calls mine HLO.
             </>
           )}
         </p>
@@ -296,7 +296,7 @@ export function BetDetailScreen({
         </div>
 
         {/* Plain-English 4-step tracker */}
-        <ol className="step-track" aria-label="Bet progress">
+        <ol className="step-track" aria-label="Prediction progress">
           {["Waiting for Friend", "Locked In", "Checking Result", "Paid Out"].map((label, i) => (
             <li key={label} className={stage > i ? "done" : stage === i ? "on" : ""}>
               <span className="step-num">{stage > i ? "✓" : i + 1}</span>
@@ -311,7 +311,7 @@ export function BetDetailScreen({
               ? `Join window: ${fmtTimeLeft(bet.lockTime, nowSec)}`
               : `Result time: ${fmtTimeLeft(bet.expiryTime, nowSec)}`}
           </span>
-          <span>2% fee on finished bets · losers earn HLO</span>
+          <span>2% fee on finished predictions · missed calls mine HLO</span>
         </div>
       </article>
 
@@ -322,7 +322,7 @@ export function BetDetailScreen({
             <h2 className="card-h">Take the other side</h2>
             <p className="card-sub">
               Match {fmtUsdChip(bet.duelStake)} on <strong>{oppSide.toUpperCase()}</strong>. Winner takes{" "}
-              <strong>{fmtUsdChip((bet.duelStake * 2n * 98n) / 100n)}</strong> automatically — and if you lose, you earn HLO rewards.
+              <strong>{fmtUsdChip((bet.duelStake * 2n * 98n) / 100n)}</strong> automatically — and if your call misses, you mine HLO.
             </p>
             {!user ? (
               <div className="row wrap">
@@ -335,12 +335,12 @@ export function BetDetailScreen({
                       disabled={connecting}
                       onClick={() => void connect(w)}
                     >
-                      Connect {w.name} to Take {oppSide.toUpperCase()} ({fmtUsdChip(bet.duelStake)})
+                      Connect {w.name} to Back {oppSide.toUpperCase()} ({fmtUsdChip(bet.duelStake)})
                     </button>
                   ))
                 ) : (
                   <p className="note" style={{ margin: 0, width: "100%" }}>
-                    Install Solflare or Phantom (on Devnet) to join this bet.
+                    Install Solflare or Phantom (on Devnet) to join this matchup.
                   </p>
                 )}
               </div>
@@ -364,7 +364,7 @@ export function BetDetailScreen({
                     })
                   }
                 >
-                  {busy ? "Joining bet…" : `Take ${oppSide.toUpperCase()} (${fmtUsdChip(bet.duelStake)})`}
+                  {busy ? "Locking in…" : `Back ${oppSide.toUpperCase()} (${fmtUsdChip(bet.duelStake)})`}
                 </button>
               </>
             )}
@@ -374,21 +374,21 @@ export function BetDetailScreen({
         {canJoinGroup && (
           <div>
             <h2 className="card-h">Join this group pool</h2>
-            <p className="card-sub">Pick YES or NO and choose your amount ($1 minimum).</p>
+            <p className="card-sub">Predict YES or NO and choose your stake ($1 minimum).</p>
             <div className="side-pick-grid" style={{ marginBottom: 10 }}>
               <button
                 type="button"
                 className={`side-pick yes ${groupSide === "yes" ? "on" : ""}`}
                 onClick={() => setGroupSide("yes")}
               >
-                <strong>Join YES</strong>
+                <strong>Predict YES</strong>
               </button>
               <button
                 type="button"
                 className={`side-pick no ${groupSide === "no" ? "on" : ""}`}
                 onClick={() => setGroupSide("no")}
               >
-                <strong>Join NO</strong>
+                <strong>Predict NO</strong>
               </button>
             </div>
             <div className="row wrap" style={{ marginBottom: 8 }}>
@@ -407,7 +407,7 @@ export function BetDetailScreen({
               <input
                 className="input"
                 inputMode="decimal"
-                aria-label="Bet amount in dollars"
+                aria-label="Prediction stake in dollars"
                 placeholder="10"
                 value={groupAmt}
                 onChange={(e) => setGroupAmt(e.target.value)}
@@ -421,7 +421,7 @@ export function BetDetailScreen({
                   disabled={connecting}
                   onClick={() => void connect(wallets[0])}
                 >
-                  Connect {wallets[0].name} to Join
+                  Connect {wallets[0].name} to Predict
                 </button>
               ) : (
                 <p className="note" style={{ margin: 0 }}>Install Solflare or Phantom to join this pool.</p>
@@ -432,7 +432,7 @@ export function BetDetailScreen({
                 className={`btn wide ${groupSide === "yes" ? "btn-yes" : "btn-no"}`}
                 disabled={busy || groupMicro < 1_000_000n || lowBalance}
                 onClick={() =>
-                  void runTx(`Joined ${groupSide.toUpperCase()} with ${fmtUsdChip(groupMicro)}!`, async () => {
+                  void runTx(`Predicted ${groupSide.toUpperCase()} with ${fmtUsdChip(groupMicro)}!`, async () => {
                     const ix = await buildJoinBetIx({
                       user: address(user),
                       usdcMint: address(cfg.usdcMint),
@@ -447,7 +447,7 @@ export function BetDetailScreen({
               >
                 {busy
                   ? "Joining pool…"
-                  : `Join ${groupSide.toUpperCase()} (${groupMicro >= 1_000_000n ? fmtUsdChip(groupMicro) : "$1+"} )`}
+                  : `Predict ${groupSide.toUpperCase()} (${groupMicro >= 1_000_000n ? fmtUsdChip(groupMicro) : "$1+"})`}
               </button>
             )}
           </div>
@@ -493,7 +493,7 @@ export function BetDetailScreen({
                   ? myPosition.claimed
                     ? "Payout sent to your wallet!"
                     : "You won! Ready to withdraw."
-                  : "You lost this bet — your HLO rewards are earning in the current round."}
+                  : "Missed the call — your HLO rewards are mining in the current epoch."}
               </span>
             )}
           </div>
@@ -635,7 +635,7 @@ export function BetDetailScreen({
               className="btn primary wide"
               disabled={busy}
               onClick={() =>
-                void runTx("Bet finalized! Payout unlocked.", async () => {
+                void runTx("Prediction finalized! Payout unlocked.", async () => {
                   const ix = await buildFinalizeSilenceForfeitIx({
                     feeRecipient,
                     usdcMint: address(cfg.usdcMint),
@@ -656,7 +656,7 @@ export function BetDetailScreen({
           <div className="settle-box">
             <h3 className="card-h">Referee Decision</h3>
             <p className="card-sub">
-              You are a locked referee for this bet. Pick the true outcome below.
+              You are a locked referee for this prediction. Pick the true outcome below.
             </p>
             <div className="row wrap">
               <button
@@ -728,7 +728,7 @@ export function BetDetailScreen({
                 })
               }
             >
-              Refund Bet
+              Refund Prediction
             </button>
           </div>
         )}
@@ -773,15 +773,15 @@ export function BetDetailScreen({
           !canWithdrawPayout && (
             <p className="muted" style={{ margin: 0 }}>
               {bet.status === "open" && user === bet.creator
-                ? "Your bet is live! Send the link above to your friend so they can take the other side."
+                ? "Your prediction is live! Send the link above to your friend so they can take the other side."
                 : bet.status === "locked"
                   ? bet.mode === "price"
-                    ? "Both sides are locked in. This bet settles automatically when the timer ends."
+                    ? "Both sides are locked in. This prediction settles automatically when the timer ends."
                     : "Both sides are locked in. Once the event finishes, report the result here."
                   : bet.status === "settled"
-                    ? `Finished! ${bet.winningSide.toUpperCase()} won the ${fmtUsdChip(bet.totalPot)} pot. Losing wallets earn HLO rewards.`
+                    ? `Finished! ${bet.winningSide.toUpperCase()} won the ${fmtUsdChip(bet.totalPot)} pot. Missed calls mine HLO rewards.`
                     : bet.status === "refunded"
-                      ? "This bet was refunded (99% returned to participants)."
+                      ? "This prediction was refunded (99% returned to participants)."
                       : isReferee && refAlreadyVoted
                         ? "Thanks for voting! Waiting for the rest of the referee panel."
                         : "Waiting on the next step."}
@@ -816,12 +816,12 @@ export function BetDetailScreen({
         <summary className="proof-summary">On-Chain Proof &amp; Details</summary>
         <div className="proof-body">
           <div className="stat">
-            <span className="k">Bet ID</span>
+            <span className="k">Prediction ID</span>
             <span className="v">#{bet.betId.toString()}</span>
           </div>
           {bet.pubkey && (
             <div className="stat">
-              <span className="k">Bet account</span>
+              <span className="k">Prediction account</span>
               <span className="v">
                 <a href={solscanUrl(cfg.cluster, "account", bet.pubkey)} target="_blank" rel="noreferrer">
                   {shortAddr(bet.pubkey)}

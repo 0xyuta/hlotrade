@@ -36,11 +36,11 @@ export function BottomNav({
         onClick={() => onTab("bets")}
       >
         {icon(<><path d="M4 6h16M4 12h16M4 18h10" /></>)}
-        Bets
+        Predict
       </button>
       <button type="button" className="bottom-btn bottom-cta" onClick={onNewBet}>
         {icon(<><circle cx="12" cy="12" r="9" /><path d="M12 8v8M8 12h8" /></>)}
-        + New Bet
+        + New
       </button>
       <button
         type="button"
@@ -49,7 +49,7 @@ export function BottomNav({
         onClick={onMyBets}
       >
         {icon(<><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" /><circle cx="12" cy="7" r="4" /></>)}
-        My Bets
+        My Calls
       </button>
       <button
         type="button"

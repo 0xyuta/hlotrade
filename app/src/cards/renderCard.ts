@@ -97,8 +97,8 @@ export function buildCardSpec(input: CardRenderInput): BetCardSpec {
   const origin = appOrigin.replace(/\/$/, "");
   const host = cleanHost(origin);
   const idStr = bet.betId.toString();
-  const shareUrl = `${origin}/bet/${idStr}`;
-  const footerUrl = `${host}/bet/${idStr}`;
+  const shareUrl = `${origin}/predict/${idStr}`;
+  const footerUrl = `${host}/predict/${idStr}`;
   const clusterLabel = cluster === "devnet" ? "Solana Devnet" : "Solana";
 
   const yesPct = bet.totalPot > 0n ? Math.max(0, Math.min(100, Number((bet.yesTotal * 100n) / bet.totalPot))) : 50;
@@ -122,13 +122,13 @@ export function buildCardSpec(input: CardRenderInput): BetCardSpec {
     const pillText =
       bet.status === "open"
         ? bet.format === "duel"
-          ? "OPEN · 1-ON-1 BET"
+          ? "OPEN · 1-ON-1 MATCHUP"
           : "OPEN · GROUP POOL"
         : bet.status === "locked"
           ? "LOCKED IN"
           : "CHECKING RESULT";
     const pillTone = bet.status === "open" ? "aqua" : "amber";
-    const potMetricLabel = isDuelWaiting ? `Match ${opp} to Lock` : "Total Pot";
+    const potMetricLabel = isDuelWaiting ? `Back ${opp} to Lock` : "Total Pot";
     const potMetricValue = isDuelWaiting
       ? `${fmtUsdExact(bet.duelStake)} (${fmtUsdExact(bet.duelStake * 2n)} pot)`
       : fmtUsdExact(bet.totalPot);
@@ -136,11 +136,11 @@ export function buildCardSpec(input: CardRenderInput): BetCardSpec {
     const proofLine =
       bet.mode === "price" && bet.targetPrice1e6 > 0n
         ? `Goal: ${bet.marketSymbol} ${bet.comparator === "gte" ? "at or above" : "below"} $${fmtPx(Number(bet.targetPrice1e6) / 1e6)}`
-        : "Winners split 98% automatically · If you lose, you still earn HLO";
+        : "Winners split 98% automatically · Missed calls mine HLO";
 
     const tweetText = isDuelWaiting
-      ? `I put ${fmtUsdExact(bet.duelStake)} on ${bet.creatorSide.toUpperCase()}: "${bet.title}". Take ${opp} here — win the pot, or earn HLO! ${shareUrl}`
-      : `Join this bet on HLO: "${bet.title}" (${fmtUsdExact(bet.totalPot)} pot). Win the pot, or earn HLO! ${shareUrl}`;
+      ? `I backed ${bet.creatorSide.toUpperCase()} (${fmtUsdExact(bet.duelStake)}) on "${bet.title}". Back ${opp} here — win the pot, or mine HLO! ${shareUrl}`
+      : `Join this prediction on HLO: "${bet.title}" (${fmtUsdExact(bet.totalPot)} pot). Win the pot, or mine HLO! ${shareUrl}`;
 
     return {
       kind: "challenge",
@@ -151,7 +151,7 @@ export function buildCardSpec(input: CardRenderInput): BetCardSpec {
       headlineColor: "#0F172A",
       subTitle:
         bet.format === "duel"
-          ? `1-on-1 Bet · ${fmtUsdExact(bet.duelStake)} per side`
+          ? `1-on-1 Matchup · ${fmtUsdExact(bet.duelStake)} per side`
           : `Group Pool · ${bet.yesCount + bet.noCount} ${bet.yesCount + bet.noCount === 1 ? "player" : "players"}`,
       potMetricLabel,
       potMetricValue,
@@ -184,7 +184,7 @@ export function buildCardSpec(input: CardRenderInput): BetCardSpec {
       yesPct,
       yesLabel,
       noLabel,
-      proofLine: "Unmatched / timed-out bet · 99% refunded on Solana · 0 HLO emitted",
+      proofLine: "Unmatched / timed-out prediction · 99% refunded on Solana · 0 HLO emitted",
       solscanShort,
       footerUrl,
       shareUrl,
@@ -233,7 +233,7 @@ export function buildCardSpec(input: CardRenderInput): BetCardSpec {
       solscanShort,
       footerUrl,
       shareUrl,
-      tweetText: `${headline} on "${bet.title}"! Win the pot, or earn HLO on @hlotrade ${shareUrl}`,
+      tweetText: `${headline} on "${bet.title}"! Win the pot, or mine HLO on @hlotrade ${shareUrl}`,
       clusterLabel,
     };
   }
@@ -246,11 +246,11 @@ export function buildCardSpec(input: CardRenderInput): BetCardSpec {
       input.minedHloUnits !== undefined && input.minedHloUnits !== null
         ? input.minedHloUnits
         : estimateBetLoserHlo(bet, viewerPos.amount, spot);
-    const headline = `Mined ${fmtHlo(minedUnits, 2)} HLO + vault points`;
+    const headline = `Missed the call — mined ${fmtHlo(minedUnits, 2)} HLO + vault points`;
     return {
       kind: "result",
       perspective: "loser",
-      pillText: "HLO REWARDS EARNED",
+      pillText: "HLO REWARDS MINED",
       pillTone: "aqua",
       headline,
       headlineColor: "#0F766E",
@@ -265,7 +265,7 @@ export function buildCardSpec(input: CardRenderInput): BetCardSpec {
       solscanShort,
       footerUrl,
       shareUrl,
-      tweetText: `Missed "${bet.title}", still ${headline.toLowerCase()} on @hlotrade! Win the pot, or earn HLO. ${shareUrl}`,
+      tweetText: `Missed "${bet.title}", still mined ${fmtHlo(minedUnits, 2)} HLO + vault points on @hlotrade! Win the pot, or mine HLO. ${shareUrl}`,
       clusterLabel,
     };
   }
@@ -290,7 +290,7 @@ export function buildCardSpec(input: CardRenderInput): BetCardSpec {
     solscanShort,
     footerUrl,
     shareUrl,
-    tweetText: `${headline} — "${bet.title}" on @hlotrade. Win the pot, or earn HLO! ${shareUrl}`,
+    tweetText: `${headline} — "${bet.title}" on @hlotrade. Win the pot, or mine HLO! ${shareUrl}`,
     clusterLabel,
   };
 }
@@ -419,7 +419,7 @@ export function drawBetCard(ctx: CanvasRenderingContext2D, spec: BetCardSpec): v
 
   ctx.fillStyle = "#64748B";
   ctx.font = `600 18px ${sans}`;
-  ctx.fillText("·  Win the pot, or earn HLO.", 196, 94);
+  ctx.fillText("·  Win the pot, or mine HLO.", 196, 94);
 
   // Status Pill top-right
   const pc = pillColors(spec.pillTone);
@@ -570,7 +570,7 @@ export async function downloadBetCardPng(input: CardRenderInput): Promise<BetCar
   try {
     const a = document.createElement("a");
     a.href = url;
-    a.download = `hlo-bet-${input.bet.betId.toString()}-${spec.kind}.png`;
+    a.download = `hlo-prediction-${input.bet.betId.toString()}-${spec.kind}.png`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -598,7 +598,7 @@ export async function copyBetCardImage(
   try {
     const a = document.createElement("a");
     a.href = url;
-    a.download = `hlo-bet-${input.bet.betId.toString()}-${spec.kind}.png`;
+    a.download = `hlo-prediction-${input.bet.betId.toString()}-${spec.kind}.png`;
     document.body.appendChild(a);
     a.click();
     a.remove();

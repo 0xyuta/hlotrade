@@ -49,7 +49,7 @@ export function YoursCard({ data, onReload }: { data: RewardsSnapshot; onReload(
         )}
       </div>
       <p className="card-sub">
-        Only the losing side of settled bets earns HLO — winners already take 98% of the pot. Claiming sends 90% instantly to your wallet and leaves 10% refining for remaining unclaimed holders.
+        Only missed calls on settled predictions mine HLO — winners already take 98% of the pot. Claiming sends 90% instantly to your wallet and leaves 10% refining for remaining unclaimed holders.
       </p>
 
       {!user ? (
@@ -80,13 +80,13 @@ export function YoursCard({ data, onReload }: { data: RewardsSnapshot; onReload(
             <span className="v">{fmtHlo(y?.claimed ?? 0n, 4)} HLO</span>
           </div>
           <div className="stat">
-            <span className="k">Lost bets / vault / refining</span>
+            <span className="k">Missed calls / vault / refining</span>
             <span className="v">
               {fmtHlo(y?.mined ?? 0n, 2)} / {fmtHlo(y?.fromVault ?? 0n, 2)} / {fmtHlo(y?.refinedEarned ?? 0n, 2)}
             </span>
           </div>
           <div className="stat">
-            <span className="k">Settled loser fee weight</span>
+            <span className="k">Settled missed-call fee weight</span>
             <span className="v">${fmtFeeUnits(y?.fees ?? 0n)}</span>
           </div>
 

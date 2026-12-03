@@ -146,7 +146,7 @@ describe("Desktop & mobile consumer Bets layouts", () => {
     render(<App config={cfg} />);
 
     // Focused 4-tab desktop navigation + Devnet actions
-    expect(screen.getByRole("button", { name: "Bets" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Predict" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Rewards" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Explore" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Tokenomics" })).toBeTruthy();
@@ -155,8 +155,8 @@ describe("Desktop & mobile consumer Bets layouts", () => {
     expect(screen.getByRole("button", { name: "Free Play $" })).toBeTruthy();
     expect(screen.getByText("Devnet Demo")).toBeTruthy();
 
-    // Friend-and-family hero + live bet cards
-    expect(screen.getByText(/Bet with friends on anything\. Win the pot, or earn HLO\./i)).toBeTruthy();
+    // Friend-and-family hero + live prediction cards
+    expect(screen.getByText(/Predict anything with friends\. Win the pot, or mine HLO\./i)).toBeTruthy();
     expect(screen.getByText("SOL above $160")).toBeTruthy();
     expect(screen.getByText("Lakers win tonight")).toBeTruthy();
     expect(screen.getByText(/not affiliated with any exchange/i)).toBeTruthy();
@@ -171,13 +171,13 @@ describe("Desktop & mobile consumer Bets layouts", () => {
     expect(screen.queryByText("Lakers win tonight")).toBeNull();
   });
 
-  it("renders mobile layout with BottomNav (Bets, + New Bet, My Bets, Rewards, More)", () => {
+  it("renders mobile layout with BottomNav (Predict, + New, My Calls, Rewards, More)", () => {
     mockViewport(true);
     render(<App config={cfg} />);
 
-    expect(screen.getByRole("button", { name: "Bets" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "+ New Bet" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "My Bets" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Predict" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "+ New" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "My Calls" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Rewards" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "More" })).toBeTruthy();
   });

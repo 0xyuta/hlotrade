@@ -217,12 +217,12 @@ export function ExploreScreen({ onOpenBet }: { onOpenBet?: (betId: bigint) => vo
           <span className="muted small">Total Settled Volume</span>
           <strong className="big">{fmtUsdChip(totalSettledVolume)}</strong>
           <span className="muted small">
-            {settledBets.length} settled {settledBets.length === 1 ? "bet" : "bets"}
+            {settledBets.length} settled {settledBets.length === 1 ? "prediction" : "predictions"}
           </span>
         </div>
 
         <div className="card stat-tile">
-          <span className="muted small">Active Bets</span>
+          <span className="muted small">Active Predictions</span>
           <strong className="big">{activeBetsCount}</strong>
           <span className="muted small">Open or waiting on results</span>
         </div>
@@ -365,7 +365,7 @@ export function ExploreScreen({ onOpenBet }: { onOpenBet?: (betId: bigint) => vo
           </div>
           {summaries.length === 0 ? (
             <p className="note" style={{ margin: 0 }}>
-              No settled bet losses in epoch #{viewed.epoch} (0 HLO emitted — quiet rounds create zero inflation).
+              No settled missed calls in epoch #{viewed.epoch} (0 HLO emitted — quiet rounds create zero inflation).
             </p>
           ) : (
             <div className="scroll-x">
@@ -373,8 +373,8 @@ export function ExploreScreen({ onOpenBet }: { onOpenBet?: (betId: bigint) => vo
                 <thead>
                   <tr>
                     <th>Epoch</th>
-                    <th className="num">Losing Wallets</th>
-                    <th className="num">Loser Fee Weight</th>
+                    <th className="num">Missed-Call Wallets</th>
+                    <th className="num">Fee Weight</th>
                     <th className="num">Details</th>
                   </tr>
                 </thead>
@@ -387,8 +387,8 @@ export function ExploreScreen({ onOpenBet }: { onOpenBet?: (betId: bigint) => vo
                           <span className="mono">#{m.minute}</span>
                           {m.popped && <span className="pill pill-good pill-pop">Vault popped</span>}
                         </td>
-                        <td data-label="Losing Wallets" className="num">{m.traders}</td>
-                        <td data-label="Loser Fee Weight" className="num">${fmtFeeUnits(m.totalFee)}</td>
+                        <td data-label="Missed-Call Wallets" className="num">{m.traders}</td>
+                        <td data-label="Fee Weight" className="num">${fmtFeeUnits(m.totalFee)}</td>
                         <td data-label="Details" className="num card-actions">
                           <button
                             type="button"
@@ -411,7 +411,7 @@ export function ExploreScreen({ onOpenBet }: { onOpenBet?: (betId: bigint) => vo
             if (!chosen) return null;
             return (
               <div style={{ marginTop: 14 }}>
-                <h4 className="card-h" style={{ fontSize: 14 }}>Loser weights in epoch #{chosen.minute}</h4>
+                <h4 className="card-h" style={{ fontSize: 14 }}>Missed-call weights in epoch #{chosen.minute}</h4>
                 <div className="scroll-x">
                   <table className="table">
                     <thead>
@@ -447,22 +447,22 @@ export function ExploreScreen({ onOpenBet }: { onOpenBet?: (betId: bigint) => vo
         </section>
       )}
 
-      {/* Recent Settled Bets Feed */}
+      {/* Recent Settled Predictions Feed */}
       <section className="card">
-        <h3 className="card-h">Recent Settled Bets</h3>
+        <h3 className="card-h">Recent Settled Predictions</h3>
         <p className="card-sub">
-          Click any settled bet to inspect its on-chain receipt, shareable PNG card, and payout proof.
+          Click any settled prediction to inspect its on-chain receipt, shareable PNG card, and payout proof.
         </p>
         {settledBets.length === 0 ? (
           <p className="note" style={{ margin: 0 }}>
-            No settled bets yet. Once a bet finishes on Devnet, it appears here with a direct link to its receipt.
+            No settled predictions yet. Once a prediction finishes on Devnet, it appears here with a direct link to its receipt.
           </p>
         ) : (
           <div className="settled-bets-list">
             {settledBets.slice(0, 10).map((bet) => (
               <a
                 key={bet.betId.toString()}
-                href={`/bet/${bet.betId.toString()}`}
+                href={`/predict/${bet.betId.toString()}`}
                 className="settled-bet-row"
                 onClick={(e) => {
                   if (onOpenBet) {

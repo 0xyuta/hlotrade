@@ -27,7 +27,7 @@ const LAZY_TABS = ["rewards", "explore", "tokenomics"] as const;
 type LazyTab = (typeof LAZY_TABS)[number];
 const isLazy = (t: Tab): t is LazyTab => (LAZY_TABS as readonly Tab[]).includes(t);
 
-const BET_PATH_RE = /^\/bet\/([1-9]\d{0,17})\/?$/;
+const BET_PATH_RE = /^\/(?:predict|bet)\/([1-9]\d{0,17})\/?$/;
 
 function parseRoute(pathname: string): { tab: Tab; betId: bigint | null; openSwap: boolean } {
   const m = BET_PATH_RE.exec(pathname);
@@ -70,7 +70,7 @@ export function App({ config }: { config: AppConfig }) {
   const openBet = useCallback((betId: bigint) => {
     setPicked("bets");
     setActiveBetId(betId);
-    const targetPath = `/bet/${betId.toString()}`;
+    const targetPath = `/predict/${betId.toString()}`;
     if (window.location.pathname !== targetPath) {
       window.history.pushState(null, "", targetPath);
     }

@@ -85,7 +85,7 @@ describe("Dynamic Raydium CPMM vault resolution & HLO spot/TWAP price (Critical 
     expect(px).toBe(50_000n);
   });
 
-  it("reads the LIVE Solana Devnet Raydium CPMM pool and returns 50_000 micro-USDC ($0.05)", async () => {
+  it("reads the LIVE Solana Devnet Raydium CPMM pool and returns non-inverted price in [$0.01, $1.00]", async () => {
     const rpc = createSolanaRpc("https://api.devnet.solana.com");
     const spot = await fetchRaydiumHloPriceMicroUsdc({
       rpc,
@@ -96,8 +96,10 @@ describe("Dynamic Raydium CPMM vault resolution & HLO spot/TWAP price (Critical 
     expect(spot.hloIsToken0).toBe(false);
     expect(spot.usdcReserve).toBeGreaterThanOrEqual(500_000_000n);
     expect(spot.hloReserve).toBeGreaterThan(0n);
-    // Initial pool is 500 USDC / 10,000 HLO = 50_000 micro-USDC ($0.05); stays in [$0.01, $1.00]
-    expect(spot.priceMicroUsdc).toBe(50_000n);
+    // Initial pool is 500 USDC / 10,000 HLO = 50_000 micro-USDC ($0.05) and moves with live Devnet buybacks/swaps;
+    // must stay in [$0.01, $1.00] (never inverted ~$20.00 = 20_000_000 micro-USDC).
+    expect(spot.priceMicroUsdc).toBeGreaterThanOrEqual(10_000n);
+    expect(spot.priceMicroUsdc).toBeLessThanOrEqual(1_000_000n);
   }, 20_000);
 
   it("EpochPriceSampler computes median price clamped >= P_min and PhoenixMarkPriceBuffer normalizes symbols", () => {

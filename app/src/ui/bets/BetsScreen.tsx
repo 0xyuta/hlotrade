@@ -7,7 +7,7 @@ export type BetFilter = "open" | "mine" | "price" | "referee" | "finished";
 
 const FILTERS: { id: BetFilter; label: string }[] = [
   { id: "open", label: "Open" },
-  { id: "mine", label: "My Bets" },
+  { id: "mine", label: "My Calls" },
   { id: "price", label: "Live Prices" },
   { id: "referee", label: "With Friends" },
   { id: "finished", label: "Finished" },
@@ -74,13 +74,13 @@ export function BetsScreen({
     <div className="bets-home">
       <section className="hero-banner">
         <div className="hero-copy">
-          <h1 className="hero-title">Bet with friends on anything. Win the pot, or earn HLO.</h1>
+          <h1 className="hero-title">Predict anything with friends. Win the pot, or mine HLO.</h1>
           <p className="hero-sub">
-            Start a 1-on-1 bet or group pool in 15 seconds, text the link to a friend, and get paid automatically. If your pick misses, you still earn HLO rewards.
+            Start a 1-on-1 matchup or group pool in 15 seconds, text the link to a friend, and get paid automatically. If your call misses, you still mine HLO.
           </p>
           <div className="row wrap" style={{ marginTop: 18 }}>
             <button type="button" className="btn primary btn-lg" onClick={onStartCreate}>
-              + Start a Bet
+              + New Prediction
             </button>
             {cfg.cluster === "devnet" && (
               <button type="button" className="btn btn-lg" onClick={onOpenFaucet}>
@@ -109,7 +109,7 @@ export function BetsScreen({
             <span className="how-num">3</span>
             <div>
               <strong>Auto-payout</strong>
-              <p className="muted small">Winners split 98%. Losers earn HLO.</p>
+              <p className="muted small">Winners split 98%. Missed calls mine HLO.</p>
             </div>
           </li>
         </ol>
@@ -117,7 +117,7 @@ export function BetsScreen({
 
       <section className="feed-section">
         <div className="row between wrap" style={{ marginBottom: 14 }}>
-          <div className="filter-pills" role="tablist" aria-label="Filter bets">
+          <div className="filter-pills" role="tablist" aria-label="Filter predictions">
             {FILTERS.map((f) => (
               <button
                 key={f.id}
@@ -140,22 +140,22 @@ export function BetsScreen({
 
         {loading && bets.length === 0 ? (
           <div className="card empty-state">
-            <p className="muted" style={{ margin: 0 }}>Loading live bets…</p>
+            <p className="muted" style={{ margin: 0 }}>Loading live predictions…</p>
           </div>
         ) : filtered.length === 0 ? (
           <div className="card empty-state">
             <h3 style={{ margin: "0 0 6px" }}>
               {filter === "mine"
                 ? user
-                  ? "You haven't joined any bets yet"
-                  : "Connect your wallet to see your bets"
-                : "No bets in this view yet"}
+                  ? "You haven't joined any predictions yet"
+                  : "Connect your wallet to see your calls"
+                : "No predictions in this view yet"}
             </h3>
             <p className="muted" style={{ margin: "0 0 14px" }}>
-              Start the first 1-on-1 or group bet in 15 seconds and send the link to a friend.
+              Start the first 1-on-1 matchup or group pool in 15 seconds and send the link to a friend.
             </p>
             <button type="button" className="btn primary" onClick={onStartCreate}>
-              + Start a Bet
+              + New Prediction
             </button>
           </div>
         ) : (
@@ -169,7 +169,7 @@ export function BetsScreen({
                   <div className="row between wrap" style={{ marginBottom: 8 }}>
                     <div className="row">
                       <span className="pill pill-brand">
-                        {bet.format === "duel" ? "1-on-1 Bet" : "Group Pool"}
+                        {bet.format === "duel" ? "1-on-1 Matchup" : "Group Pool"}
                       </span>
                       <span className="pill pill-plain">
                         {bet.mode === "price" ? bet.marketSymbol || "Live Price" : "With Friends"}
@@ -217,8 +217,8 @@ export function BetsScreen({
                       >
                         {!isFinished && bet.status === "open" && nowSec < bet.lockTime
                           ? bet.format === "duel"
-                            ? `Take ${opp}`
-                            : "View & Join"
+                            ? `Back ${opp} (${fmtUsdChip(bet.duelStake)})`
+                            : "Predict & Join"
                           : "View"}
                       </button>
                     </div>

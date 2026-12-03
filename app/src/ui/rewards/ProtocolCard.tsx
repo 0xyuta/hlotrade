@@ -14,7 +14,7 @@ export function ProtocolCard({ data }: { data: RewardsSnapshot }) {
     <section className="card">
       <h2 className="card-h">Protocol &amp; buybacks</h2>
       <p className="card-sub">
-        Settled bet fees buy back HLO on Solana hourly: 90% of bought HLO is burned permanently (expanding supply room under the 5M cap) and 10% flows to stakers.
+        Settled prediction fees buy back HLO on Solana hourly: 90% of bought HLO is burned permanently (expanding supply room under the 5M cap) and 10% flows to stakers.
       </p>
 
       <div className="stat">
@@ -62,7 +62,7 @@ export function ProtocolCard({ data }: { data: RewardsSnapshot }) {
         </span>
       </div>
       <div className="stat">
-        <span className="k">Bets escrow program</span>
+        <span className="k">Prediction escrow program</span>
         <span className="v">
           <a href={solscanUrl(cfg.cluster, "account", cfg.betsProgramId)} target="_blank" rel="noreferrer">
             {shortAddr(cfg.betsProgramId)}

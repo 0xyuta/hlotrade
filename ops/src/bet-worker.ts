@@ -87,6 +87,9 @@ export interface BetWorkerTickResult {
   txSignatures: string[];
 }
 
+const BLOCKHASH_PUBLISH_INTERVAL_SECS = 20;
+let lastBlockhashPublishSec = 0;
+
 function sha256Hex(text: string): string {
   return Buffer.from(sha256(new TextEncoder().encode(text))).toString("hex");
 }
@@ -375,6 +378,26 @@ export async function runBetWorkerTick(args: {
       await publisher.put(BETS_INDEX_PATH, toJson(indexObj), "application/json", { maxAgeSeconds: 5 });
       publishedBetsIndexHash = indexHash;
       betsFeedChanged = true;
+    }
+
+    // Publish a fresh confirmed blockhash every 20s so Cloudflare Worker Blinks POST never trips public RPC 429s
+    if (publishNow - lastBlockhashPublishSec >= BLOCKHASH_PUBLISH_INTERVAL_SECS) {
+      try {
+        const bh = (await rpc.getLatestBlockhash({ commitment: "confirmed" }).send()).value;
+        await publisher.put(
+          "blockhash.json",
+          toJson({
+            blockhash: String(bh.blockhash),
+            lastValidBlockHeight: bh.lastValidBlockHeight.toString(),
+            updatedAt: publishNow,
+          }),
+          "application/json",
+          { maxAgeSeconds: 10 },
+        );
+        lastBlockhashPublishSec = publishNow;
+      } catch {
+        // Non-fatal; retry next tick
+      }
     }
   }
 

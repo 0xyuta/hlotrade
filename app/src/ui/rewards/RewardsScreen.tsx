@@ -19,10 +19,10 @@ export function RewardsScreen() {
       <div className="row between wrap" style={{ gap: 12 }}>
         <div>
           <h1 className="page-title" style={{ margin: "0 0 4px", fontSize: 24 }}>
-            Win the pot, or earn HLO when a bet doesn&apos;t go your way.
+            Win the pot, or mine HLO when your call misses.
           </h1>
           <p className="muted" style={{ margin: 0 }}>
-            Every settled bet takes a 2% fee. Losing wallets earn HLO rewards and build points toward the vault — claim 90% instantly any time, or stake HLO for 24-hour buyback drips.
+            Every settled prediction takes a 2% fee. Missed calls mine HLO rewards and build points toward the vault — claim 90% instantly any time, or stake HLO for 24-hour buyback drips.
           </p>
         </div>
         <div className="row wrap">
@@ -56,7 +56,7 @@ export function RewardsScreen() {
         {headerBanner}
         <section className="card">
           <h2 className="card-h">Rewards unavailable right now</h2>
-          <p className="muted">Could not reach Solana RPC to read rewards state. Creating and joining bets still works.</p>
+          <p className="muted">Could not reach Solana RPC to read rewards state. Creating and joining predictions still works.</p>
           <p className="muted small">{state.message}</p>
           <button type="button" className="btn" onClick={() => void reload()}>Try again</button>
         </section>

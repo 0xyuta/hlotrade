@@ -122,11 +122,11 @@ describe("Shareable Challenge & Result PNG Cards (renderCard.ts)", () => {
       cluster: "devnet",
     });
     expect(duelSpec.kind).toBe("challenge");
-    expect(duelSpec.pillText).toBe("OPEN · 1-ON-1 BET");
+    expect(duelSpec.pillText).toBe("OPEN · 1-ON-1 MATCHUP");
     expect(duelSpec.badgeText).toContain("Auto-Settled via Live Price · SOL");
     expect(duelSpec.potMetricValue).toContain("$25");
     expect(duelSpec.potMetricValue).toContain("$50 pot");
-    expect(duelSpec.footerUrl).toBe("app.hlotrade.xyz/bet/7");
+    expect(duelSpec.footerUrl).toBe("app.hlotrade.xyz/predict/7");
 
     const refSpec = buildCardSpec({
       bet: makeBet({
@@ -147,7 +147,7 @@ describe("Shareable Challenge & Result PNG Cards (renderCard.ts)", () => {
     expect(refSpec.kind).toBe("challenge");
     expect(refSpec.badgeText).toContain("Trusted Referee:");
     expect(refSpec.yesPct).toBe(75);
-    expect(refSpec.footerUrl).toBe("app.hlotrade.xyz/bet/9");
+    expect(refSpec.footerUrl).toBe("app.hlotrade.xyz/predict/9");
   });
 
   it("builds contextual Result specs for Winner, Loser (Model A Smooth HLO), and Neutral spectators", () => {
@@ -175,8 +175,8 @@ describe("Shareable Challenge & Result PNG Cards (renderCard.ts)", () => {
       viewerAddress: BOB,
     });
     expect(loser.perspective).toBe("loser");
-    expect(loser.headline).toBe("Mined 10.00 HLO + vault points");
-    expect(loser.pillText).toBe("HLO REWARDS EARNED");
+    expect(loser.headline).toBe("Missed the call — mined 10.00 HLO + vault points");
+    expect(loser.pillText).toBe("HLO REWARDS MINED");
 
     // Neutral / spectator perspective
     const neutral = buildCardSpec({
@@ -227,8 +227,8 @@ describe("Shareable Challenge & Result PNG Cards (renderCard.ts)", () => {
     });
     expect(() => drawBetCard(fakeCtx, spec)).not.toThrow();
     expect(drawnText).toContain("HLO");
-    expect(drawnText).toContain("app.hlotrade.xyz/bet/7");
-    expect(drawnText.some((t) => t.includes("Mined 10.00 HLO"))).toBe(true);
+    expect(drawnText).toContain("app.hlotrade.xyz/predict/7");
+    expect(drawnText.some((t) => t.includes("mined 10.00 HLO"))).toBe(true);
   });
 });
 
@@ -316,7 +316,7 @@ describe("Day 4 Daylight & Model A Smooth Screens (Rewards, Explore, Tokenomics)
       </ConfigProvider>,
     );
 
-    expect(await screen.findByText(/Win the pot, or earn HLO when a bet doesn't go your way\./i)).toBeTruthy();
+    expect(await screen.findByText(/Win the pot, or mine HLO when your call misses\./i)).toBeTruthy();
     expect(await screen.findByText("Your HLO Rewards")).toBeTruthy();
     expect(await screen.findByText("The Vault")).toBeTruthy();
     expect(screen.getByText(/1 in 60 active epochs/i)).toBeTruthy();
@@ -367,7 +367,7 @@ describe("Day 4 Daylight & Model A Smooth Screens (Rewards, Explore, Tokenomics)
     );
 
     expect(screen.getByText("Total Settled Volume")).toBeTruthy();
-    expect(screen.getByText("Active Bets")).toBeTruthy();
+    expect(screen.getByText("Active Predictions")).toBeTruthy();
     expect(screen.getByText("Live HLO Price (P)")).toBeTruthy();
     expect(screen.getByText("Hourly HLO Pool Progress")).toBeTruthy();
     expect(screen.getByText(/6,250 × P for 62\.5 HLO cap/i)).toBeTruthy();
@@ -376,9 +376,9 @@ describe("Day 4 Daylight & Model A Smooth Screens (Rewards, Explore, Tokenomics)
     expect(await screen.findByText("Recent Epochs")).toBeTruthy();
     expect(await screen.findByText("Slot 528855897")).toBeTruthy();
 
-    // Recent Settled Bets links straight to /bet/7
+    // Recent Settled Predictions links straight to /predict/7
     const betLink = screen.getByText("SOL above $160").closest("a");
-    expect(betLink?.getAttribute("href")).toBe("/bet/7");
+    expect(betLink?.getAttribute("href")).toBe("/predict/7");
     fireEvent.click(betLink!);
     expect(opened).toEqual([7n]);
   });
