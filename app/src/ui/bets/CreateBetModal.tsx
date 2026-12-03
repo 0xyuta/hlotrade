@@ -1,5 +1,14 @@
 import { useMemo, useState } from "react";
 import { address, type Address } from "@solana/kit";
+import {
+  computeLockAndExpiry,
+  defaultCustomDatetimeLocal,
+  formatLocalSettlementPreview,
+  MAX_CUSTOM_LEAD_SECS,
+  parseDatetimeLocalToUnixSec,
+  toDatetimeLocalValue,
+  validateCustomExpiry,
+} from "../../bets/timePicker";
 import { betShareUrl, fmtUsdChip, usePlayDollars, type BetView } from "../../bets/useBets";
 import { useConfig } from "../../config/context";
 import type { MarketCategory } from "../../phoenix/categories";
@@ -27,6 +36,22 @@ import { ShareCardPanel } from "./ShareCardPanel";
 
 const BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
+const POPULAR_MARKETS = [
+  "SOL",
+  "BTC",
+  "ETH",
+  "NVDA",
+  "TSLA",
+  "GOLD",
+  "AAPL",
+  "OIL",
+  "AMZN",
+  "META",
+  "MSFT",
+  "SPCX",
+] as const;
+const POPULAR_RANK = new Map<string, number>(POPULAR_MARKETS.map((s, i) => [s, i]));
+
 const FRIEND_IDEAS = [
   "Lakers win tonight",
   "Alex runs 5km this week",
@@ -35,10 +60,10 @@ const FRIEND_IDEAS = [
 ] as const;
 
 const DURATION_PRESETS = [
-  { label: "2 min (demo)", secs: 120 },
-  { label: "5 min (demo)", secs: 300 },
-  { label: "1 hour", secs: 3600 },
-  { label: "24 hours", secs: 86_400 },
+  { label: "2m (demo)", secs: 120 },
+  { label: "5m (demo)", secs: 300 },
+  { label: "1h", secs: 3600 },
+  { label: "24h", secs: 86_400 },
   { label: "1 week", secs: 7 * 86_400 },
 ] as const;
 
@@ -88,7 +113,12 @@ export function CreateBetModal({
   const [selectedSymbol, setSelectedSymbol] = useState("SOL");
   const [comparator, setComparator] = useState<"gte" | "lt">("gte");
   const [targetPriceText, setTargetPriceText] = useState("");
+
+  // Shared timing state (preset chips OR custom local date & time)
+  const [timingMode, setTimingMode] = useState<"preset" | "custom">("preset");
   const [durationSecs, setDurationSecs] = useState<number>(300);
+  const [customExpiryValue, setCustomExpiryValue] = useState<string>(() => defaultCustomDatetimeLocal());
+  const [customCutoffValue, setCustomCutoffValue] = useState<string>("");
 
   // Step 1 — With Friends state
   const [customTitle, setCustomTitle] = useState("");
@@ -104,7 +134,7 @@ export function CreateBetModal({
   // Submit & Celebration state
   const [submitting, setSubmitting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const [created, setCreated] = useState<{ betId: bigint; sig: string; title: string } | null>(null);
+  const [created, setCreated] = useState<{ betId: bigint; sig: string; title: string; expiryTime: number; lockTime: number } | null>(null);
   const [copied, setCopied] = useState(false);
 
   const selectedMarket = useMemo(
@@ -115,10 +145,19 @@ export function CreateBetModal({
 
   const filteredMarkets = useMemo(() => {
     const q = marketSearch.trim().toLowerCase();
-    return markets
+    const list = markets
       .filter((m) => cat === "all" || m.category === cat)
-      .filter((m) => !q || m.symbol.toLowerCase().includes(q) || m.name.toLowerCase().includes(q))
-      .slice(0, 24);
+      .filter((m) => !q || m.symbol.toLowerCase().includes(q) || m.name.toLowerCase().includes(q));
+
+    const sorted = [...list].sort((a, b) => {
+      if (cat === "all" && !q) {
+        const ra = POPULAR_RANK.get(a.symbol) ?? 999;
+        const rb = POPULAR_RANK.get(b.symbol) ?? 999;
+        if (ra !== rb) return ra - rb;
+      }
+      return a.symbol.localeCompare(b.symbol);
+    });
+    return sorted.slice(0, 24);
   }, [markets, cat, marketSearch]);
 
   const effectiveTargetStr = targetPriceText.trim() || formatTargetDefault(livePx);
@@ -136,22 +175,42 @@ export function CreateBetModal({
 
   const activeRefs = refInputs.slice(0, refCount).map((s) => s.trim());
 
+  const nowSecForBounds = Math.floor(Date.now() / 1000);
+  const minDatetimeLocal = toDatetimeLocalValue(nowSecForBounds + 120);
+  const maxDatetimeLocal = toDatetimeLocalValue(nowSecForBounds + MAX_CUSTOM_LEAD_SECS);
+  const parsedCustomExpiry = parseDatetimeLocalToUnixSec(customExpiryValue);
+  const customPreviewText = parsedCustomExpiry ? formatLocalSettlementPreview(parsedCustomExpiry) : null;
+
   function validateStep1(): string | null {
     if (mode === "price") {
       if (!selectedSymbol) return "Pick a market first.";
       if (targetPrice1e6 <= 0n) return "Enter a target price above $0.";
-      return null;
+    } else {
+      if (!customTitle.trim()) return "Write a short question for your prediction.";
+      if (customTitle.trim().length > 96) return "Keep the question under 96 characters.";
+      const seen = new Set<string>();
+      for (let i = 0; i < refCount; i++) {
+        const r = activeRefs[i];
+        if (!BASE58_RE.test(r)) return `Enter a valid Solana wallet address for Referee #${i + 1}.`;
+        if (user && r === user) return "You cannot be the referee for your own prediction.";
+        if (seen.has(r)) return "Each referee wallet must be unique.";
+        seen.add(r);
+      }
     }
-    if (!customTitle.trim()) return "Write a short question for your prediction.";
-    if (customTitle.trim().length > 96) return "Keep the question under 96 characters.";
-    const seen = new Set<string>();
-    for (let i = 0; i < refCount; i++) {
-      const r = activeRefs[i];
-      if (!BASE58_RE.test(r)) return `Enter a valid Solana wallet address for Referee #${i + 1}.`;
-      if (user && r === user) return "You cannot be the referee for your own prediction.";
-      if (seen.has(r)) return "Each referee wallet must be unique.";
-      seen.add(r);
+
+    if (timingMode === "custom") {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const timing = computeLockAndExpiry({
+        timingMode: "custom",
+        durationSecs,
+        customExpiryValue,
+        customCutoffValue: mode === "referee" ? customCutoffValue : "",
+        format,
+        nowSec,
+      });
+      if (!timing.ok) return timing.error;
     }
+
     return null;
   }
 
@@ -190,18 +249,25 @@ export function CreateBetModal({
       return;
     }
 
+    const nowSec = Math.floor(Date.now() / 1000);
+    const timing = computeLockAndExpiry({
+      timingMode,
+      durationSecs,
+      customExpiryValue,
+      customCutoffValue: mode === "referee" ? customCutoffValue : "",
+      format,
+      nowSec,
+    });
+    if (!timing.ok) {
+      setErr(timing.error);
+      return;
+    }
+
     setSubmitting(true);
     try {
       const betsCfg = await fetchBetsConfig(cfg.solanaRpc, cfg.betsProgramId);
       if (!betsCfg) throw new Error("Prediction program is not initialized on this network.");
       const nextBetId = betsCfg.nextBetId;
-      const nowSec = BigInt(Math.floor(Date.now() / 1000));
-      const lockOffset =
-        format === "duel"
-          ? BigInt(Math.max(45, Math.min(durationSecs - 10, Math.floor(durationSecs * 0.85))))
-          : BigInt(Math.max(45, Math.min(durationSecs - 10, Math.floor(durationSecs * 0.8))));
-      const expiryTime = nowSec + BigInt(durationSecs);
-      const lockTime = nowSec + lockOffset <= expiryTime ? nowSec + lockOffset : expiryTime;
 
       const ix = await buildCreateBetIx({
         creator: address(user),
@@ -216,8 +282,8 @@ export function CreateBetModal({
         marketSymbol: mode === "price" ? selectedSymbol : "",
         targetPrice1e6: mode === "price" ? targetPrice1e6 : 0n,
         comparator: comparator === "gte" ? COMP_GTE : COMP_LT,
-        lockTime,
-        expiryTime,
+        lockTime: timing.lockTime,
+        expiryTime: timing.expiryTime,
         forfeitWindowSecs: mode === "referee" ? BigInt(forfeitSecs) : 0n,
         refereeTimeoutSecs: mode === "referee" ? BigInt(Math.max(forfeitSecs * 2, 3600)) : 0n,
         referees: mode === "referee" ? (activeRefs.map((r) => address(r)) as Address[]) : [],
@@ -225,7 +291,13 @@ export function CreateBetModal({
 
       const sig = await sendIxs([ix], { computeUnits: BET_ACTION_CU });
       await reloadBalance();
-      setCreated({ betId: nextBetId, sig, title: computedTitle.slice(0, 96) });
+      setCreated({
+        betId: nextBetId,
+        sig,
+        title: computedTitle.slice(0, 96),
+        lockTime: Number(timing.lockTime),
+        expiryTime: Number(timing.expiryTime),
+      });
     } catch (e) {
       setErr(friendlySolanaError(e));
     } finally {
@@ -233,11 +305,95 @@ export function CreateBetModal({
     }
   }
 
+  function renderTimingSection(label: string, allowCustomCutoff: boolean) {
+    const customCheck = timingMode === "custom" ? validateCustomExpiry(customExpiryValue, nowSecForBounds) : null;
+    return (
+      <div className="field" style={{ marginTop: 4 }}>
+        <label>{label}</label>
+        <div className="row wrap">
+          {DURATION_PRESETS.map((d) => (
+            <button
+              key={d.secs}
+              type="button"
+              className={`chip-btn ${timingMode === "preset" && durationSecs === d.secs ? "on" : ""}`}
+              onClick={() => {
+                setTimingMode("preset");
+                setDurationSecs(d.secs);
+                setErr(null);
+              }}
+            >
+              {d.label}
+            </button>
+          ))}
+          <button
+            type="button"
+            className={`chip-btn ${timingMode === "custom" ? "on" : ""}`}
+            onClick={() => {
+              setTimingMode("custom");
+              if (!customExpiryValue) setCustomExpiryValue(defaultCustomDatetimeLocal());
+              setErr(null);
+            }}
+          >
+            Custom date &amp; time
+          </button>
+        </div>
+
+        {timingMode === "custom" && (
+          <div className="custom-time-box">
+            <label htmlFor="custom-expiry-input" className="small" style={{ fontWeight: 600 }}>
+              End date &amp; time (your local time)
+            </label>
+            <input
+              id="custom-expiry-input"
+              type="datetime-local"
+              className="input"
+              min={minDatetimeLocal}
+              max={maxDatetimeLocal}
+              value={customExpiryValue}
+              onChange={(e) => {
+                setCustomExpiryValue(e.target.value);
+                setErr(null);
+              }}
+            />
+            {customCheck && !customCheck.ok ? (
+              <p className="small down" style={{ margin: "2px 0 0", fontWeight: 600 }}>
+                {customCheck.error}
+              </p>
+            ) : customPreviewText ? (
+              <p className="custom-time-preview">{customPreviewText}</p>
+            ) : null}
+
+            {allowCustomCutoff && (
+              <details className="cutoff-details">
+                <summary>Optional: custom entry cutoff</summary>
+                <input
+                  id="custom-cutoff-input"
+                  type="datetime-local"
+                  aria-label="Optional custom entry cutoff"
+                  className="input"
+                  min={minDatetimeLocal}
+                  max={customExpiryValue || maxDatetimeLocal}
+                  value={customCutoffValue}
+                  onChange={(e) => {
+                    setCustomCutoffValue(e.target.value);
+                    setErr(null);
+                  }}
+                />
+                <span className="muted small">
+                  Leave blank to close entries automatically before settlement.
+                </span>
+              </details>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   // Celebration screen right after creation!
   if (created) {
     const link = betShareUrl(cfg.appOrigin, created.betId);
     const opp = creatorSide === "yes" ? "NO" : "YES";
-    const nowSec = Math.floor(Date.now() / 1000);
     const previewBet: BetView = {
       betId: created.betId,
       pubkey: "",
@@ -254,8 +410,8 @@ export function CreateBetModal({
       settledPrice1e6: 0n,
       settledPriceTs: 0,
       duelStake: stakeMicro,
-      lockTime: nowSec + Math.floor(durationSecs * 0.85),
-      expiryTime: nowSec + durationSecs,
+      lockTime: created.lockTime,
+      expiryTime: created.expiryTime,
       forfeitWindowSecs: mode === "referee" ? forfeitSecs : 0,
       refereeTimeoutSecs: mode === "referee" ? Math.max(forfeitSecs * 2, 3600) : 0,
       referees: mode === "referee" ? activeRefs : [],
@@ -283,7 +439,30 @@ export function CreateBetModal({
     };
 
     return (
-      <Modal title="Prediction Ready! Send This Link to Your Friend" onClose={() => onCreated(created.betId)} className="modal-wide">
+      <Modal
+        title="Prediction Ready! Send This Link to Your Friend"
+        onClose={() => onCreated(created.betId)}
+        className="modal-wide"
+        footer={
+          <div className="modal-foot-actions">
+            <a
+              className="btn"
+              href={solscanUrl(cfg.cluster, "tx", created.sig)}
+              target="_blank"
+              rel="noreferrer"
+            >
+              View Receipt
+            </a>
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => onCreated(created.betId)}
+            >
+              Open Prediction Page
+            </button>
+          </div>
+        }
+      >
         <div className="celebrate-card">
           <div className="celebrate-badge">Locked in on Solana</div>
           <h3 style={{ margin: "6px 0 4px", fontSize: 19 }}>{created.title}</h3>
@@ -316,22 +495,6 @@ export function CreateBetModal({
               txSig: created.sig,
             }}
           />
-
-          <div className="row wrap" style={{ marginTop: 14 }}>
-            <button
-              type="button"
-              className="btn primary wide"
-              onClick={() => onCreated(created.betId)}
-            >
-              Open Prediction Page
-            </button>
-          </div>
-
-          <p className="muted small" style={{ marginTop: 12, marginBottom: 0 }}>
-            <a href={solscanUrl(cfg.cluster, "tx", created.sig)} target="_blank" rel="noreferrer">
-              View transaction receipt
-            </a>
-          </p>
         </div>
       </Modal>
     );
@@ -341,17 +504,62 @@ export function CreateBetModal({
   const duelWinnerTakes = (duelTotalPot * 98n) / 100n;
   const lowBalance = Boolean(user && stakeMicro > 0n && balance < stakeMicro);
 
-  return (
-    <Modal title="New Prediction" onClose={onClose} className="modal-wide">
-      <div className="wizard-steps" aria-label={`Step ${step} of 3`}>
-        {[1, 2, 3].map((n) => (
-          <div key={n} className={`wizard-step ${step === n ? "on" : step > n ? "done" : ""}`}>
-            <span className="wizard-dot">{n}</span>
-            <span>{n === 1 ? "Pick your prediction" : n === 2 ? "Format & stake" : "Review & create"}</span>
-          </div>
-        ))}
-      </div>
+  const reviewTimingLabel =
+    timingMode === "custom" && parsedCustomExpiry
+      ? formatLocalSettlementPreview(parsedCustomExpiry).replace(/^Settles /, "")
+      : DURATION_PRESETS.find((d) => d.secs === durationSecs)?.label ?? `${Math.round(durationSecs / 60)}m`;
 
+  const stepBar = (
+    <div className="wizard-steps" aria-label={`Step ${step} of 3`}>
+      {[1, 2, 3].map((n) => (
+        <div key={n} className={`wizard-step ${step === n ? "on" : step > n ? "done" : ""}`}>
+          <span className="wizard-dot">{n}</span>
+          <span>{n === 1 ? "Pick your prediction" : n === 2 ? "Format & stake" : "Review & create"}</span>
+        </div>
+      ))}
+    </div>
+  );
+
+  const footerBar = (
+    <>
+      {err && <p className="error" style={{ margin: 0 }}>{err}</p>}
+      <div className="modal-foot-actions">
+        {step > 1 ? (
+          <button type="button" className="btn" disabled={submitting} onClick={() => setStep((s) => (s - 1) as 1 | 2)}>
+            Back
+          </button>
+        ) : (
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+        )}
+
+        {step < 3 ? (
+          <button type="button" className="btn primary" onClick={goNext}>
+            Continue
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="btn primary"
+            disabled={submitting || !user}
+            onClick={() => void submitBet()}
+          >
+            {submitting ? "Creating…" : `Lock ${fmtUsdChip(stakeMicro)} & Create Prediction`}
+          </button>
+        )}
+      </div>
+    </>
+  );
+
+  return (
+    <Modal
+      title="New Prediction"
+      onClose={onClose}
+      className="modal-wide"
+      headerExtra={stepBar}
+      footer={footerBar}
+    >
       {step === 1 && (
         <div className="wizard-body">
           <div className="choice-grid">
@@ -364,7 +572,7 @@ export function CreateBetModal({
               }}
             >
               <strong>Predict a Live Price</strong>
-              <span className="muted small">Crypto, US stocks, gold &amp; more. Auto-settled automatically.</span>
+              <span className="muted small">Crypto, US stocks, gold &amp; more. Auto-settled from live market prices.</span>
             </button>
             <button
               type="button"
@@ -402,7 +610,7 @@ export function CreateBetModal({
                 onChange={(e) => setMarketSearch(e.target.value)}
                 style={{ marginBottom: 8 }}
               />
-              <div className="market-chip-grid">
+              <div className="market-chip-grid" role="listbox" aria-label="Select market">
                 {filteredMarkets.map((m) => {
                   const p = price(m.symbol) ?? m.markPx;
                   const active = selectedSymbol === m.symbol;
@@ -410,6 +618,8 @@ export function CreateBetModal({
                     <button
                       key={m.symbol}
                       type="button"
+                      role="option"
+                      aria-selected={active}
                       className={`market-chip ${active ? "on" : ""}`}
                       onClick={() => {
                         setSelectedSymbol(m.symbol);
@@ -419,6 +629,7 @@ export function CreateBetModal({
                       <CoinIcon coin={m.symbol} logoUri={m.logoUri} size={20} />
                       <span className="market-chip-sym">{m.symbol}</span>
                       <span className="mono small muted">${fmtPx(p)}</span>
+                      {active && <span className="market-chip-check" aria-hidden="true">✓</span>}
                     </button>
                   );
                 })}
@@ -464,21 +675,7 @@ export function CreateBetModal({
                 </div>
               </div>
 
-              <div className="field" style={{ marginTop: 4 }}>
-                <label>When does it end?</label>
-                <div className="row wrap">
-                  {DURATION_PRESETS.map((d) => (
-                    <button
-                      key={d.secs}
-                      type="button"
-                      className={`chip-btn ${durationSecs === d.secs ? "on" : ""}`}
-                      onClick={() => setDurationSecs(d.secs)}
-                    >
-                      {d.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              {renderTimingSection("When does it end?", false)}
             </div>
           ) : (
             <div className="wizard-section">
@@ -535,36 +732,21 @@ export function CreateBetModal({
                 ))}
               </div>
 
-              <div className="grid2" style={{ marginTop: 6 }}>
-                <div className="field">
-                  <label>When does the event end?</label>
-                  <div className="row wrap">
-                    {DURATION_PRESETS.slice(0, 4).map((d) => (
-                      <button
-                        key={d.secs}
-                        type="button"
-                        className={`chip-btn ${durationSecs === d.secs ? "on" : ""}`}
-                        onClick={() => setDurationSecs(d.secs)}
-                      >
-                        {d.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="field">
-                  <label>Response timer if someone goes quiet</label>
-                  <div className="row wrap">
-                    {FORFEIT_PRESETS.map((f) => (
-                      <button
-                        key={f.secs}
-                        type="button"
-                        className={`chip-btn ${forfeitSecs === f.secs ? "on" : ""}`}
-                        onClick={() => setForfeitSecs(f.secs)}
-                      >
-                        {f.label}
-                      </button>
-                    ))}
-                  </div>
+              {renderTimingSection("When does the event end?", true)}
+
+              <div className="field" style={{ marginTop: 8 }}>
+                <label>Response timer if someone goes quiet</label>
+                <div className="row wrap">
+                  {FORFEIT_PRESETS.map((f) => (
+                    <button
+                      key={f.secs}
+                      type="button"
+                      className={`chip-btn ${forfeitSecs === f.secs ? "on" : ""}`}
+                      onClick={() => setForfeitSecs(f.secs)}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
                 </div>
               </div>
             </div>
@@ -708,6 +890,10 @@ export function CreateBetModal({
               <span className="v">{fmtUsdChip(stakeMicro)}</span>
             </div>
             <div className="stat">
+              <span className="k">Ends</span>
+              <span className="v">{reviewTimingLabel}</span>
+            </div>
+            <div className="stat">
               <span className="k">Settles via</span>
               <span className="v">{mode === "price" ? `Live ${selectedSymbol} price` : `${refCount} locked referee${refCount > 1 ? "s" : ""}`}</span>
             </div>
@@ -732,35 +918,6 @@ export function CreateBetModal({
           )}
         </div>
       )}
-
-      {err && <p className="error" style={{ marginTop: 10, marginBottom: 0 }}>{err}</p>}
-
-      <div className="row between" style={{ marginTop: 16 }}>
-        {step > 1 ? (
-          <button type="button" className="btn" disabled={submitting} onClick={() => setStep((s) => (s - 1) as 1 | 2)}>
-            Back
-          </button>
-        ) : (
-          <button type="button" className="btn" onClick={onClose}>
-            Cancel
-          </button>
-        )}
-
-        {step < 3 ? (
-          <button type="button" className="btn primary" onClick={goNext}>
-            Continue
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="btn primary"
-            disabled={submitting || !user}
-            onClick={() => void submitBet()}
-          >
-            {submitting ? "Creating…" : `Lock ${fmtUsdChip(stakeMicro)} & Create Prediction`}
-          </button>
-        )}
-      </div>
     </Modal>
   );
 }
