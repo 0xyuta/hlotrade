@@ -4,7 +4,7 @@ import type { RewardsSnapshot } from "../../rewards/useRewards";
 import { solscanUrl } from "../../solana/hloProgram";
 import { fmtFeeUnits, fmtHlo } from "../format";
 
-export function VaultCard({ data }: { data: RewardsSnapshot }) {
+export function VaultDetails({ data }: { data: RewardsSnapshot }) {
   const cfg = useConfig();
   const latest = data.latest;
   const ver = latest?.v ?? 3;
@@ -17,19 +17,19 @@ export function VaultCard({ data }: { data: RewardsSnapshot }) {
   const lastPop = latest ? latest.vault.lastPopEpoch : -1;
 
   return (
-    <section className="card">
-      <div className="row between wrap" style={{ marginBottom: 8 }}>
-        <h2 className="card-h" style={{ margin: 0 }}>The Vault</h2>
+    <div>
+      <div className="row between wrap" style={{ marginBottom: 10 }}>
+        <div>
+          <div className="muted small">Live vault balance</div>
+          <div className="big">{fmtHlo(vaultAmount, 4)} HLO</div>
+        </div>
         <span className="pill pill-brand">1 in {odds} active epochs</span>
       </div>
-      <p className="card-sub">
-        Each active round adds 10% of missed-call HLO rewards (up to 6.25 HLO/hour) to the vault. Every active round checks the Solana blockhash; when the vault pops, 90% distributes across everyone holding vault points since the last pop.
-      </p>
 
-      <div style={{ margin: "10px 0 12px" }}>
-        <div className="muted small">Live vault balance</div>
-        <div className="big">{fmtHlo(vaultAmount, 4)} HLO</div>
-      </div>
+      <p className="muted small" style={{ margin: "0 0 14px", lineHeight: 1.55 }}>
+        Each active epoch adds 10% of hourly HLO emissions (up to 6.25 HLO/hr) to the vault. Every active epoch checks
+        the Solana blockhash; when the vault pops, 90% distributes across wallets holding vault points since the last pop.
+      </p>
 
       <div className="stat">
         <span className="k">Active vault points since last pop</span>
@@ -79,6 +79,15 @@ export function VaultCard({ data }: { data: RewardsSnapshot }) {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+export function VaultCard({ data }: { data: RewardsSnapshot }) {
+  return (
+    <section className="card">
+      <h2 className="card-h" style={{ margin: "0 0 8px" }}>The Vault</h2>
+      <VaultDetails data={data} />
     </section>
   );
 }

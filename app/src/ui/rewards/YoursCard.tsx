@@ -5,7 +5,7 @@ import type { RewardsSnapshot } from "../../rewards/useRewards";
 import { buildClaimIxs, solscanUrl } from "../../solana/hloProgram";
 import { useSession } from "../../wallet/session";
 import { CLAIM_CU, friendlySolanaError } from "../../wallet/tx";
-import { fmtFeeUnits, fmtHlo, shortAddr } from "../format";
+import { fmtHlo, shortAddr } from "../format";
 
 export function YoursCard({ data, onReload }: { data: RewardsSnapshot; onReload(): Promise<void> }) {
   const cfg = useConfig();
@@ -49,7 +49,7 @@ export function YoursCard({ data, onReload }: { data: RewardsSnapshot; onReload(
         )}
       </div>
       <p className="card-sub">
-        Only missed calls on settled predictions mine HLO — winners already take 98% of the pot. Claiming sends 90% instantly to your wallet and leaves 10% refining for remaining unclaimed holders.
+        Missed calls on settled predictions mine HLO.
       </p>
 
       {!user ? (
@@ -68,26 +68,12 @@ export function YoursCard({ data, onReload }: { data: RewardsSnapshot; onReload(
             <span className="v up">{fmtHlo(y?.paid ?? 0n, 4)} HLO</span>
           </div>
           <div className="stat">
-            <span className="k">Refining (10% to unclaimed holders)</span>
+            <span className="k">Refining (10%)</span>
             <span className="v">{fmtHlo(y?.refined ?? 0n, 4)} HLO</span>
           </div>
           <div className="stat">
             <span className="k">Wallet HLO balance</span>
             <span className="v">{fmtHlo(data.chain.hloBalance, 4)} HLO</span>
-          </div>
-          <div className="stat">
-            <span className="k">Already claimed (gross)</span>
-            <span className="v">{fmtHlo(y?.claimed ?? 0n, 4)} HLO</span>
-          </div>
-          <div className="stat">
-            <span className="k">Missed calls / vault / refining</span>
-            <span className="v">
-              {fmtHlo(y?.mined ?? 0n, 2)} / {fmtHlo(y?.fromVault ?? 0n, 2)} / {fmtHlo(y?.refinedEarned ?? 0n, 2)}
-            </span>
-          </div>
-          <div className="stat">
-            <span className="k">Settled missed-call fee weight</span>
-            <span className="v">${fmtFeeUnits(y?.fees ?? 0n)}</span>
           </div>
 
           {config?.paused && (

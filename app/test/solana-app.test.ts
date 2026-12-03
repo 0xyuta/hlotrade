@@ -32,6 +32,8 @@ describe("Solana app config & CSP", () => {
       expect(m.config.jupiterApi).toBe("/api/jup");
       const csp = cspFor(m.config);
       expect(csp).toContain(`img-src 'self' data: ${COIN_ICONS_ORIGIN}`);
+      expect(csp).toContain("script-src 'self' https://static.cloudflareinsights.com");
+      expect(csp).toContain("https://cloudflareinsights.com");
     }
   });
 });

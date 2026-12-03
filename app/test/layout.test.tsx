@@ -149,7 +149,8 @@ describe("Desktop & mobile consumer Bets layouts", () => {
     expect(screen.getByRole("button", { name: "Predict" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Rewards" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Explore" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Tokenomics" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "About" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Tokenomics" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Trade" })).toBeNull();
     expect(screen.getByRole("button", { name: "Swap HLO" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Free Play $" })).toBeTruthy();
@@ -180,5 +181,13 @@ describe("Desktop & mobile consumer Bets layouts", () => {
     expect(screen.getByRole("button", { name: "My Calls" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Rewards" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "More" })).toBeTruthy();
+  });
+
+  it("maps both /about and legacy /tokenomics routes to the About guide", async () => {
+    mockViewport(false);
+    window.history.replaceState({}, "", "/tokenomics");
+    render(<App config={cfg} />);
+    expect(await screen.findByText(/Predict anything with friends\. Win the pot, or mine HLO\./i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /05.*Buybacks & Staking/i })).toBeTruthy();
   });
 });

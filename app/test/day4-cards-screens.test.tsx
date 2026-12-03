@@ -11,7 +11,8 @@ import devnetJson from "../src/config/devnet.json" with { type: "json" };
 import { validateConfig } from "../src/config/validate";
 import { ExploreScreen } from "../src/ui/explore/ExploreScreen";
 import { RewardsScreen } from "../src/ui/rewards/RewardsScreen";
-import { TokenomicsScreen } from "../src/ui/tokenomics/TokenomicsScreen";
+import { AboutScreen } from "../src/ui/about/AboutScreen";
+import { BUY_HLO_EVENT } from "../src/ui/TopBar";
 import * as hloProgram from "../src/solana/hloProgram";
 import { SessionProvider } from "../src/wallet/session";
 
@@ -232,8 +233,8 @@ describe("Shareable Challenge & Result PNG Cards (renderCard.ts)", () => {
   });
 });
 
-describe("Day 4 Daylight & Model A Smooth Screens (Rewards, Explore, Tokenomics)", () => {
-  it("renders RewardsScreen with plain-English loser explainer, The Vault, and no-lock Staking", async () => {
+describe("Day 4 Daylight & Simplified Rewards, Explore, and Chaptered About Screens", () => {
+  it("renders simplified RewardsScreen with 2 compact top tiles, Vault details modal, trimmed YoursCard, and Staking (no ProtocolCard)", async () => {
     const latestJson = {
       v: 3,
       cluster: "devnet",
@@ -253,8 +254,8 @@ describe("Day 4 Daylight & Model A Smooth Screens (Rewards, Explore, Tokenomics)
       toVault: "1000000000",
       publishedAt: 1796260000,
       table: "epoch,user,weight",
-      spotPriceMicroUsdc: "50000",
-      vault: { amount: "1000000000", pointsTotal: "1000000000000000", odds: 60, lastPopEpoch: -1 },
+      spotPriceMicroUsdc: "51000",
+      vault: { amount: "1600000000", pointsTotal: "1000000000000000", odds: 60, lastPopEpoch: -1 },
       pops: [],
     };
     vi.spyOn(hloProgram, "fetchHloOnChainState").mockResolvedValue({
@@ -308,23 +309,54 @@ describe("Day 4 Daylight & Model A Smooth Screens (Rewards, Explore, Tokenomics)
       return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value: [null, null] } }), { status: 200 });
     });
 
-    render(
-      <ConfigProvider value={DEVNET_CFG}>
-        <SessionProvider>
-          <RewardsScreen />
-        </SessionProvider>
-      </ConfigProvider>,
-    );
+    const buyEvents: Event[] = [];
+    const onBuy = (e: Event) => buyEvents.push(e);
+    window.addEventListener(BUY_HLO_EVENT, onBuy);
+    try {
+      render(
+        <ConfigProvider value={DEVNET_CFG}>
+          <SessionProvider>
+            <RewardsScreen />
+          </SessionProvider>
+        </ConfigProvider>,
+      );
 
-    expect(await screen.findByText(/Win the pot, or mine HLO when your call misses\./i)).toBeTruthy();
-    expect(await screen.findByText("Your HLO Rewards")).toBeTruthy();
-    expect(await screen.findByText("The Vault")).toBeTruthy();
-    expect(screen.getByText(/1 in 60 active epochs/i)).toBeTruthy();
-    expect(screen.getByText("Staking")).toBeTruthy();
-    expect(screen.getByText("No lock")).toBeTruthy();
+      // Two compact top tiles: The Vault + Swap HLO
+      const vaultTile = await screen.findByRole("button", { name: /The Vault/i });
+      expect(vaultTile.textContent).toContain("1.60 HLO");
+      expect(vaultTile.textContent).toContain("Details ›");
+
+      const swapTile = screen.getByRole("button", { name: /Swap HLO/i });
+      expect(swapTile.textContent).toContain("~$0.051");
+
+      // Old top banner and ProtocolCard are gone from /rewards
+      expect(screen.queryByText(/Win the pot, or mine HLO when your call misses\./i)).toBeNull();
+      expect(screen.queryByText(/Protocol & buybacks/i)).toBeNull();
+
+      // Trimmed Your HLO Rewards + Staking cards
+      expect(screen.getByText("Your HLO Rewards")).toBeTruthy();
+      expect(screen.getByText("Missed calls on settled predictions mine HLO.")).toBeTruthy();
+      expect(screen.queryByText(/Already claimed \(gross\)/i)).toBeNull();
+      expect(screen.queryByText(/Missed calls \/ vault \/ refining/i)).toBeNull();
+      expect(screen.queryByText(/Settled missed-call fee weight/i)).toBeNull();
+      expect(screen.getByText("Staking")).toBeTruthy();
+      expect(screen.getByText("No lock")).toBeTruthy();
+
+      // Clicking The Vault tile opens full Vault details modal
+      fireEvent.click(vaultTile);
+      expect(await screen.findByText(/1 in 60 active epochs/i)).toBeTruthy();
+      expect(screen.getByText(/Active vault points since last pop/i)).toBeTruthy();
+      expect(screen.getByText(/Recent vault pops/i)).toBeTruthy();
+
+      // Clicking Swap HLO tile triggers the Swap popup event
+      fireEvent.click(swapTile);
+      expect(buyEvents).toHaveLength(1);
+    } finally {
+      window.removeEventListener(BUY_HLO_EVENT, onBuy);
+    }
   });
 
-  it("renders ExploreScreen with live protocol stats bar, Recent Epochs table, and clickable settled bets", async () => {
+  it("renders ExploreScreen with live stats bar, Recent Epochs, moved Protocol & buybacks, and settled predictions", async () => {
     const epoch120 = {
       v: 3,
       cluster: "devnet",
@@ -372,6 +404,7 @@ describe("Day 4 Daylight & Model A Smooth Screens (Rewards, Explore, Tokenomics)
     expect(screen.getByText("Hourly HLO Pool Progress")).toBeTruthy();
     expect(screen.getByText(/6,250 × P for 62\.5 HLO cap/i)).toBeTruthy();
     expect(screen.getByText(/5-min Devnet demo clock/i)).toBeTruthy();
+    expect(screen.getByText("Protocol & buybacks")).toBeTruthy();
 
     expect(await screen.findByText("Recent Epochs")).toBeTruthy();
     expect(await screen.findByText("Slot 528855897")).toBeTruthy();
@@ -383,31 +416,49 @@ describe("Day 4 Daylight & Model A Smooth Screens (Rewards, Explore, Tokenomics)
     expect(opened).toEqual([7n]);
   });
 
-  it("renders TokenomicsScreen with two separate Model A Smooth buckets and zero stale perp wording", () => {
+  it("renders chaptered AboutScreen with all 5 chapters, interactive navigation, and Live On-Chain Counters", () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value: [null, null] } }), { status: 200 }),
     );
 
     render(
       <ConfigProvider value={DEVNET_CFG}>
-        <TokenomicsScreen />
+        <AboutScreen />
       </ConfigProvider>,
     );
 
-    expect(screen.getByText(/HLO Tokenomics \(Solana\)/i)).toBeTruthy();
-    expect(screen.getByText(/Bucket 1 · Settled Fees/i)).toBeTruthy();
-    expect(screen.getByText(/Bucket 2 · New Emissions/i)).toBeTruthy();
-    expect(screen.getByText(/Hourly Cron \(zero instant buyback\)/i)).toBeTruthy();
-    expect(screen.getByText(/1% unmatched refunds/i)).toBeTruthy();
-    expect(screen.getByText(/Up to 62\.5 HLO\/hr \(1,500\/day\)/i)).toBeTruthy();
-    expect(screen.getByText(/Always net-deflationary:/i)).toBeTruthy();
+    // Chapter 1: Overview
+    expect(screen.getByText(/Predict anything with friends\. Win the pot, or mine HLO\./i)).toBeTruthy();
     expect(screen.getByText("Live On-Chain Counters")).toBeTruthy();
+
+    // Chapter 2: Predictions
+    fireEvent.click(screen.getByRole("button", { name: /02.*Predictions/i }));
+    expect(screen.getByText(/1-on-1 matchups, group pools, and trustless settlement/i)).toBeTruthy();
+    expect(screen.getByText(/1% Unmatched Refunds/i)).toBeTruthy();
+
+    // Chapter 3: Mining HLO
+    fireEvent.click(screen.getByRole("button", { name: /03.*Mining HLO/i }));
+    expect(screen.getByText(/Only missed calls mine HLO/i)).toBeTruthy();
+    expect(screen.getAllByText(/62\.5 HLO\/hr/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/90% Instant \/ 10% Refining Claims/i)).toBeTruthy();
+
+    // Chapter 4: The Vault
+    fireEvent.click(screen.getByRole("button", { name: /04.*The Vault/i }));
+    expect(screen.getByText(/Accumulating rewards that pop on-chain/i)).toBeTruthy();
+    expect(screen.getByText(/How the Vault Pops/i)).toBeTruthy();
+
+    // Chapter 5: Buybacks & Staking (includes Live On-Chain Counters & Solscan links)
+    fireEvent.click(screen.getByRole("button", { name: /05.*Buybacks & Staking/i }));
+    expect(screen.getByText(/Hourly buyback burns and no-lock staking/i)).toBeTruthy();
+    expect(screen.getByText("Live On-Chain Counters")).toBeTruthy();
+    expect(screen.getByText(/On-Chain Accounts & Solscan Links/i)).toBeTruthy();
   });
 
   it("enforces zero banned words and zero stale per-minute/Flight wording across active UI screens", () => {
     const root = resolve(process.cwd(), "src");
     const dirs = [
       "cards",
+      "ui/about",
       "ui/bets",
       "ui/rewards",
       "ui/explore",
@@ -419,7 +470,7 @@ describe("Day 4 Daylight & Model A Smooth Screens (Rewards, Explore, Tokenomics)
       for (const file of readdirSync(fullDir)) {
         if (!file.endsWith(".ts") && !file.endsWith(".tsx")) continue;
         const text = readFileSync(join(fullDir, file), "utf8");
-        expect(text, `${d}/${file} banned word`).not.toMatch(/jackpot|lottery|prize|motherlode/i);
+        expect(text, `${d}/${file} banned word`).not.toMatch(/jackpot|lottery|prize|motherlode|win the vault/i);
         expect(text, `${d}/${file} stale perp copy`).not.toMatch(/active minute|per minute|phoenix flight|builder usdc|sol\.hlotrade\.xyz/i);
       }
     }

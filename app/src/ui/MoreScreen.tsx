@@ -41,11 +41,11 @@ export function MoreScreen({
         </span>
         <span className="muted" aria-hidden="true">›</span>
       </button>
-      <button type="button" className="more-row" onClick={() => onTab("tokenomics")}>
+      <button type="button" className="more-row" onClick={() => onTab("about")}>
         <span>
-          <strong>Tokenomics</strong>
+          <strong>About</strong>
           <br />
-          <span className="muted small">5M supply cap, missed-call HLO mining, the vault, and hourly buyback burns</span>
+          <span className="muted small">How predictions, missed-call HLO mining, the vault, and buybacks work</span>
         </span>
         <span className="muted" aria-hidden="true">›</span>
       </button>

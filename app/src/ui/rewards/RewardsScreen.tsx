@@ -1,48 +1,68 @@
+import { useState } from "react";
 import { useRewards } from "../../rewards/useRewards";
 import { useSession } from "../../wallet/session";
-import { CoinIcon } from "../CoinIcon";
+import { fmtHlo } from "../format";
 import { HaloLogo } from "../Logo";
+import { Modal } from "../Modal";
 import { requestBuyHlo } from "../TopBar";
-import { ProtocolCard } from "./ProtocolCard";
 import { StakingCard } from "./StakingCard";
-import { VaultCard } from "./VaultCard";
+import { VaultDetails } from "./VaultCard";
 import { YoursCard } from "./YoursCard";
 
-/** Rewards screen: plain-English loser-mining explainer, Yours + The Vault, Staking + Protocol. */
+function fmtSpotApprox(microUsdc: bigint): string {
+  const usd = Number(microUsdc) / 1_000_000;
+  return `~$${usd.toFixed(3)}`;
+}
+
+/** Focused Rewards screen: 2 compact top tiles (The Vault + Swap HLO) and 2 balanced cards (Your HLO Rewards + Staking). */
 export function RewardsScreen() {
   const { session } = useSession();
   const user = session.kind === "wallet" ? session.address : null;
   const { state, reload } = useRewards(user);
+  const [vaultOpen, setVaultOpen] = useState(false);
 
-  const headerBanner = (
-    <section className="card rewards-banner">
-      <div className="row between wrap" style={{ gap: 12 }}>
-        <div>
-          <h1 className="page-title" style={{ margin: "0 0 4px", fontSize: 24 }}>
-            Win the pot, or mine HLO when your call misses.
-          </h1>
-          <p className="muted" style={{ margin: 0 }}>
-            Every settled prediction takes a 2% fee. Missed calls mine HLO rewards and build points toward the vault — claim 90% instantly any time, or stake HLO for 24-hour buyback drips.
-          </p>
+  const ready = state.kind === "ready" ? state.data : null;
+  const vaultAmount = ready?.latest ? BigInt(ready.latest.vault.amount) : null;
+  const spotLabel = ready ? fmtSpotApprox(ready.spotPriceMicroUsdc) : "…";
+
+  const topTiles = (
+    <section className="rewards-tiles" aria-label="Vault and HLO swap shortcuts">
+      <button
+        type="button"
+        className="card rewards-tile"
+        disabled={!ready}
+        onClick={() => setVaultOpen(true)}
+      >
+        <div className="rewards-tile-top">
+          <span className="rewards-tile-label">The Vault</span>
+          <span className="rewards-tile-link">Details ›</span>
         </div>
-        <div className="row wrap">
-          <button type="button" className="btn primary with-icon" onClick={() => requestBuyHlo()}>
+        <div className="rewards-tile-value">
+          {vaultAmount !== null ? `${fmtHlo(vaultAmount, 2)} HLO` : "…"}
+        </div>
+      </button>
+
+      <button
+        type="button"
+        className="card rewards-tile"
+        onClick={() => requestBuyHlo()}
+      >
+        <div className="rewards-tile-top">
+          <span className="rewards-tile-label with-logo">
             <HaloLogo size={18} />
-            <CoinIcon coin="USDC" size={18} />
             Swap HLO
-          </button>
-          <button type="button" className="btn small" onClick={() => void reload()}>
-            Refresh
-          </button>
+          </span>
+          <span className="rewards-tile-link">Swap ›</span>
         </div>
-      </div>
+        <div className="rewards-tile-value">{spotLabel}</div>
+      </button>
     </section>
   );
 
   if (state.kind === "loading") {
     return (
       <>
-        {headerBanner}
+        {topTiles}
         <section className="card">
           <p className="muted" style={{ margin: 0 }}>Loading Solana rewards and staking state…</p>
         </section>
@@ -53,7 +73,7 @@ export function RewardsScreen() {
   if (state.kind === "error") {
     return (
       <>
-        {headerBanner}
+        {topTiles}
         <section className="card">
           <h2 className="card-h">Rewards unavailable right now</h2>
           <p className="muted">Could not reach Solana RPC to read rewards state. Creating and joining predictions still works.</p>
@@ -66,13 +86,16 @@ export function RewardsScreen() {
 
   return (
     <>
-      {headerBanner}
+      {topTiles}
       <div className="grid2">
         <YoursCard data={state.data} onReload={reload} />
-        <VaultCard data={state.data} />
         <StakingCard data={state.data} onReload={reload} />
-        <ProtocolCard data={state.data} />
       </div>
+      {vaultOpen && (
+        <Modal title="The Vault" onClose={() => setVaultOpen(false)}>
+          <VaultDetails data={state.data} />
+        </Modal>
+      )}
     </>
   );
 }

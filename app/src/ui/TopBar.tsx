@@ -19,7 +19,7 @@ const TABS: { tab: Tab; label: string }[] = [
   { tab: "bets", label: "Predict" },
   { tab: "rewards", label: "Rewards" },
   { tab: "explore", label: "Explore" },
-  { tab: "tokenomics", label: "Tokenomics" },
+  { tab: "about", label: "About" },
 ];
 
 export function TopBar({

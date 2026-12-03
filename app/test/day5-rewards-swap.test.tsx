@@ -415,7 +415,7 @@ describe("Day 5 screens & Explore grouping", () => {
     );
 
     expect(screen.getByText(/Buy HLO/i)).toBeTruthy();
-    expect(screen.getByText(/HLO Tokenomics \(Solana\)/i)).toBeTruthy();
+    expect(screen.getByText(/Predict anything with friends\. Win the pot, or mine HLO\./i)).toBeTruthy();
     expect(screen.getByText(/Mine with your own Solana bot/i)).toBeTruthy();
     expect(screen.getByText(/Download sample bot/i)).toBeTruthy();
   });

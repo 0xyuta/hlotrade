@@ -18,12 +18,12 @@ import { SessionProvider } from "./wallet/session";
 
 const loadRewards = () => import("./ui/rewards/RewardsScreen").then((m) => ({ default: m.RewardsScreen }));
 const loadExplore = () => import("./ui/explore/ExploreScreen").then((m) => ({ default: m.ExploreScreen }));
-const loadTokenomics = () => import("./ui/tokenomics/TokenomicsScreen").then((m) => ({ default: m.TokenomicsScreen }));
+const loadAbout = () => import("./ui/about/AboutScreen").then((m) => ({ default: m.AboutScreen }));
 const loadSwap = () => import("./ui/swap/SwapScreen").then((m) => ({ default: m.SwapScreen }));
 
-export type Tab = "bets" | "rewards" | "explore" | "tokenomics" | "more";
+export type Tab = "bets" | "rewards" | "explore" | "about" | "more";
 
-const LAZY_TABS = ["rewards", "explore", "tokenomics"] as const;
+const LAZY_TABS = ["rewards", "explore", "about"] as const;
 type LazyTab = (typeof LAZY_TABS)[number];
 const isLazy = (t: Tab): t is LazyTab => (LAZY_TABS as readonly Tab[]).includes(t);
 
@@ -34,7 +34,7 @@ function parseRoute(pathname: string): { tab: Tab; betId: bigint | null; openSwa
   if (m) return { tab: "bets", betId: BigInt(m[1]), openSwap: false };
   if (pathname === "/rewards") return { tab: "rewards", betId: null, openSwap: false };
   if (pathname === "/explore") return { tab: "explore", betId: null, openSwap: false };
-  if (pathname === "/tokenomics") return { tab: "tokenomics", betId: null, openSwap: false };
+  if (pathname === "/about" || pathname === "/tokenomics") return { tab: "about", betId: null, openSwap: false };
   if (pathname === "/swap") return { tab: "rewards", betId: null, openSwap: true };
   return { tab: "bets", betId: null, openSwap: false };
 }
@@ -95,7 +95,7 @@ export function App({ config }: { config: AppConfig }) {
 
   const [RewardsScreen, retryRewards] = useRetryableLazy(loadRewards);
   const [ExploreScreen, retryExplore] = useRetryableLazy(loadExplore);
-  const [TokenomicsScreen, retryTokenomics] = useRetryableLazy(loadTokenomics);
+  const [AboutScreen, retryAbout] = useRetryableLazy(loadAbout);
   const [SwapScreen, retrySwap] = useRetryableLazy(loadSwap);
 
   const closeSwap = () => setSwapOpen(false);
@@ -104,8 +104,8 @@ export function App({ config }: { config: AppConfig }) {
       ? retryRewards
       : tab === "explore"
         ? retryExplore
-        : tab === "tokenomics"
-          ? retryTokenomics
+        : tab === "about"
+          ? retryAbout
           : undefined;
 
   return (
@@ -148,7 +148,7 @@ export function App({ config }: { config: AppConfig }) {
                     ) : tab === "explore" ? (
                       <ExploreScreen onOpenBet={openBet} />
                     ) : (
-                      <TokenomicsScreen />
+                      <AboutScreen />
                     )}
                   </Suspense>
                 )}

@@ -17,9 +17,10 @@ import {
   type CheckpointFile,
   type LatestFile,
 } from "../../rewards/files";
-import { fetchHloOnChainState, solscanUrl } from "../../solana/hloProgram";
+import { fetchHloOnChainState, solscanUrl, type HloOnChainState } from "../../solana/hloProgram";
 import { computeHloSpotPriceMicroUsdc, readRaydiumPoolReserves } from "../../swap/client";
 import { fmtFeeUnits, fmtHlo, shortAddr } from "../format";
+import { ProtocolCard } from "../rewards/ProtocolCard";
 
 export interface MinuteSummary {
   minute: number;
@@ -67,6 +68,7 @@ export function ExploreScreen({ onOpenBet }: { onOpenBet?: (betId: bigint) => vo
   const cfg = useConfig();
   const { bets, reload: reloadBets } = useBetsFeed();
   const [latest, setLatest] = useState<LatestFile | null>(null);
+  const [chain, setChain] = useState<HloOnChainState | null>(null);
   const [recentEpochs, setRecentEpochs] = useState<CheckpointFile[]>([]);
   const [viewed, setViewed] = useState<CheckpointFile | null>(null);
   const [launchTime, setLaunchTime] = useState<bigint | null>(null);
@@ -101,6 +103,7 @@ export function ExploreScreen({ onOpenBet }: { onOpenBet?: (betId: bigint) => vo
       ]);
 
       setLatest(file);
+      setChain(chain);
       setViewed(file);
       setLaunchTime(chain?.config?.epochLaunchTime ?? (file?.epochLaunchTime ? BigInt(file.epochLaunchTime) : null));
       setEpochSeconds(chain?.config?.epochSeconds ?? (file?.epochSeconds ? BigInt(file.epochSeconds) : 300n));
@@ -446,6 +449,9 @@ export function ExploreScreen({ onOpenBet }: { onOpenBet?: (betId: bigint) => vo
           })()}
         </section>
       )}
+
+      {/* Protocol & Buybacks (moved from Rewards) */}
+      <ProtocolCard chain={chain} />
 
       {/* Recent Settled Predictions Feed */}
       <section className="card">

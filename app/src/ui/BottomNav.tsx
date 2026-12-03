@@ -8,7 +8,7 @@ const icon = (path: ReactNode) => (
   </svg>
 );
 
-const MORE_TABS: readonly Tab[] = ["explore", "tokenomics", "more"];
+const MORE_TABS: readonly Tab[] = ["explore", "about", "more"];
 
 export function BottomNav({
   tab,

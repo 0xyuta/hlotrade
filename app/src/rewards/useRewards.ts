@@ -1,4 +1,5 @@
-import { splitClaim90_10, type Hash32 } from "@hlo/calc";
+import { DEFAULT_P_MIN_MICRO_USDC, splitClaim90_10, type Hash32 } from "@hlo/calc";
+import { address } from "@solana/kit";
 import { useCallback, useEffect, useState } from "react";
 import { useConfig } from "../config/context";
 import {
@@ -6,6 +7,7 @@ import {
   previewPendingStakingRewards,
   type HloOnChainState,
 } from "../solana/hloProgram";
+import { computeHloSpotPriceMicroUsdc, readRaydiumPoolReserves } from "../swap/client";
 import { fetchLatestFile, fetchUserEntry, verifyUserProof, type LatestFile, type UserFileEntry } from "./files";
 
 export interface YoursView {
@@ -32,6 +34,7 @@ export interface RewardsSnapshot {
   userFileRoot: Hash32 | null;
   yours: YoursView | null;
   pendingStakingRewards: bigint;
+  spotPriceMicroUsdc: bigint;
   nowSec: bigint;
 }
 
@@ -82,7 +85,7 @@ export function useRewards(user: string | null) {
 
   const load = useCallback(async () => {
     try {
-      const [chain, latest, userRes] = await Promise.all([
+      const [chain, latest, userRes, poolReserves] = await Promise.all([
         fetchHloOnChainState({
           rpcUrl: cfg.solanaRpc,
           programId: cfg.programId,
@@ -92,6 +95,14 @@ export function useRewards(user: string | null) {
         }),
         fetchLatestFile(cfg.rewardsBase).catch(() => null),
         user ? fetchUserEntry(cfg.rewardsBase, user).catch(() => null) : Promise.resolve(null),
+        cfg.raydiumPool
+          ? readRaydiumPoolReserves(
+              cfg.solanaRpc,
+              cfg.raydiumPool,
+              address(cfg.usdcMint),
+              address(cfg.hloMint),
+            ).catch(() => null)
+          : Promise.resolve(null),
       ]);
       const sec = BigInt(Math.floor(Date.now() / 1000));
       const userEntry = userRes?.entry ?? null;
@@ -100,6 +111,12 @@ export function useRewards(user: string | null) {
       const pendingStakingRewards = chain.config
         ? previewPendingStakingRewards(chain.config, chain.userStake, sec)
         : 0n;
+      let spotPriceMicroUsdc = chain.config?.pMinMicroUsdc ?? DEFAULT_P_MIN_MICRO_USDC;
+      if (poolReserves && poolReserves.inputReserve > 0n && poolReserves.outputReserve > 0n) {
+        spotPriceMicroUsdc = computeHloSpotPriceMicroUsdc(poolReserves.inputReserve, poolReserves.outputReserve);
+      } else if (latest?.spotPriceMicroUsdc) {
+        spotPriceMicroUsdc = BigInt(latest.spotPriceMicroUsdc);
+      }
       setNowSec(sec);
       setState({
         kind: "ready",
@@ -110,13 +127,14 @@ export function useRewards(user: string | null) {
           userFileRoot,
           yours,
           pendingStakingRewards,
+          spotPriceMicroUsdc,
           nowSec: sec,
         },
       });
     } catch (e) {
       setState({ kind: "error", message: e instanceof Error ? e.message : "Could not load rewards." });
     }
-  }, [cfg.solanaRpc, cfg.programId, cfg.hloMint, cfg.usdcMint, cfg.rewardsBase, user]);
+  }, [cfg.solanaRpc, cfg.programId, cfg.hloMint, cfg.usdcMint, cfg.rewardsBase, cfg.raydiumPool, user]);
 
   useEffect(() => {
     void load();
