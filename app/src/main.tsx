@@ -6,7 +6,9 @@ import { installVitePreloadErrorHandler } from "./ui/chunkReload";
 import { ErrorBoundary } from "./ui/ErrorBoundary";
 import { Loading } from "./ui/Loading";
 import { NotDeployed } from "./ui/NotDeployed";
+import { initTheme } from "./ui/theme";
 
+initTheme();
 installVitePreloadErrorHandler();
 
 const App = lazy(() => import("./App").then((m) => ({ default: m.App })));

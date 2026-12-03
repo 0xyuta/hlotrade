@@ -1,5 +1,6 @@
 import type { Tab } from "../App";
 import { useConfig } from "../config/context";
+import { useTheme } from "./theme";
 
 export function MoreScreen({
   onTab,
@@ -11,6 +12,7 @@ export function MoreScreen({
   onOpenFaucet(): void;
 }) {
   const cfg = useConfig();
+  const { theme, toggleTheme } = useTheme();
 
   return (
     <section className="detail-wrap">
@@ -48,6 +50,14 @@ export function MoreScreen({
           <span className="muted small">How predictions, missed-call HLO mining, the vault, and buybacks work</span>
         </span>
         <span className="muted" aria-hidden="true">›</span>
+      </button>
+      <button type="button" className="more-row" onClick={toggleTheme}>
+        <span>
+          <strong>Appearance</strong>
+          <br />
+          <span className="muted small">Currently {theme === "dark" ? "Dark mode" : "Light mode"} — tap to switch</span>
+        </span>
+        <span className="pill pill-plain">{theme === "dark" ? "Dark" : "Light"}</span>
       </button>
     </section>
   );

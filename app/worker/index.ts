@@ -10,6 +10,7 @@ import type { Cf, Env } from "./env.js";
 import { handleDevnetFaucet } from "./faucet.js";
 import { withSecurityHeaders } from "./headers.js";
 import { handleJupiterProxy } from "./jupiter.js";
+import { landingHtmlResponse } from "./landing.js";
 
 const BLOCKED_PAGE =
   '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>HLO</title></head>' +
@@ -25,6 +26,8 @@ const api = (status: number, error: string) =>
 const SAFE_R2_KEY_RE = /^[a-z0-9/_-]+\.(?:json|png)$/i;
 const BET_PAGE_RE = /^\/(?:predict|bet)\/([1-9]\d{0,17})\/?$/;
 const ACTION_BET_RE = /^\/api\/actions\/bet\/([^/]+)\/?$/;
+const ROOT_ASSET_RE = /^\/(?:halo\.svg|og-default\.png|blink-icon\.png)$/;
+const APP_REDIRECT_RE = /^\/(?:predict|bet|rewards|explore|about|tokenomics|swap)(?:\/|$)/;
 
 function withHtmlNoCache(res: Response): Response {
   const ct = res.headers.get("content-type") ?? "";
@@ -99,6 +102,23 @@ export async function handle(request: Request, env: Env, cf: Cf | undefined): Pr
     return withSecurityHeaders(
       Response.redirect(`https://${url.hostname.slice("www.".length)}${url.pathname}${url.search}`, 301),
     );
+  }
+
+  // Root marketing domain (`https://hlotrade.xyz`): ultra-minimal dark intro landing leading into `https://app.hlotrade.xyz`
+  if (url.hostname === "hlotrade.xyz") {
+    const appOrigin = env.PUBLIC_ORIGIN?.trim() || DEFAULT_PUBLIC_ORIGIN;
+    if (ROOT_ASSET_RE.test(url.pathname) && (request.method === "GET" || request.method === "HEAD")) {
+      return withSecurityHeaders(await env.ASSETS.fetch(request));
+    }
+    if (APP_REDIRECT_RE.test(url.pathname)) {
+      return withSecurityHeaders(
+        Response.redirect(`${appOrigin.replace(/\/$/, "")}${url.pathname}${url.search}`, 302),
+      );
+    }
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return withSecurityHeaders(api(405, "Method not allowed."));
+    }
+    return withSecurityHeaders(landingHtmlResponse(appOrigin, request.method === "HEAD"));
   }
 
   // Dynamic Open Graph / Twitter Card meta injection for shared `/predict/:id` and `/bet/:id` links

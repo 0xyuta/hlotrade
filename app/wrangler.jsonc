@@ -22,7 +22,11 @@
         "PUBLIC_ORIGIN": "https://app.hlotrade.xyz"
       },
       "r2_buckets": [{ "binding": "REGISTRY", "bucket_name": "hlo-solana" }],
-      "routes": [{ "pattern": "app.hlotrade.xyz", "custom_domain": true }],
+      "routes": [
+        { "pattern": "app.hlotrade.xyz", "custom_domain": true },
+        { "pattern": "hlotrade.xyz", "custom_domain": true },
+        { "pattern": "www.hlotrade.xyz", "custom_domain": true }
+      ],
       "workers_dev": false,
       "preview_urls": false
     }
