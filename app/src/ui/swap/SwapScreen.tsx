@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
+import { address } from "@solana/kit";
 import { useConfig } from "../../config/context";
 import { fetchHloOnChainState, solscanUrl } from "../../solana/hloProgram";
 import {
+  computeHloSpotPriceMicroUsdc,
   executeSwap,
   parseSlippageBps,
   parseTokenAmount,
   quoteSwap,
+  readRaydiumPoolReserves,
   type BrowserSwapQuote,
   type SwapSide,
 } from "../../swap/client";
@@ -54,7 +57,29 @@ export function SwapScreen() {
   >({ kind: "idle" });
 
   const [busy, setBusy] = useState(false);
+  const [spotMicro, setSpotMicro] = useState<bigint | null>(null);
   const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string; sig?: string } | null>(null);
+
+  useEffect(() => {
+    if (!cfg.raydiumPool) return;
+    let alive = true;
+    void readRaydiumPoolReserves(
+      cfg.solanaRpc,
+      cfg.raydiumPool,
+      address(cfg.usdcMint),
+      address(cfg.hloMint),
+    )
+      .then((res) => {
+        if (!alive) return;
+        if (res.inputReserve > 0n && res.outputReserve > 0n) {
+          setSpotMicro(computeHloSpotPriceMicroUsdc(res.inputReserve, res.outputReserve));
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [cfg.solanaRpc, cfg.raydiumPool, cfg.usdcMint, cfg.hloMint]);
 
   const loadBalances = useCallback(async () => {
     if (!user) return;
@@ -250,10 +275,17 @@ export function SwapScreen() {
           </div>
         </div>
 
+        {spotMicro !== null && (
+          <div className="stat" style={{ paddingBottom: 0 }}>
+            <span className="k">Pool spot rate</span>
+            <span className="v">1 HLO ≈ ${(Number(spotMicro) / 1_000_000).toFixed(4)} USDC</span>
+          </div>
+        )}
+
         {activeQuote && (
           <div>
             <div className="stat">
-              <span className="k">Minimum received</span>
+              <span className="k">Minimum received (minOut)</span>
               <span className="v">{fmtOut(activeQuote.minOut)} {outSymbol}</span>
             </div>
             {activeQuote.priceImpactPct !== null && (
@@ -294,7 +326,7 @@ export function SwapScreen() {
         </button>
 
         {msg && (
-          <p className={msg.kind === "ok" ? "note" : "error"} style={{ margin: 0 }}>
+          <p className={msg.kind === "ok" ? "success-box" : "error"} style={{ margin: 0 }}>
             {msg.text}{" "}
             {msg.sig && (
               <a href={solscanUrl(cfg.cluster, "tx", msg.sig)} target="_blank" rel="noreferrer">

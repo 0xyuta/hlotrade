@@ -93,15 +93,20 @@ export function App({ config }: { config: AppConfig }) {
     return () => window.removeEventListener(BUY_HLO_EVENT, onBuy);
   }, []);
 
-  const lazy: Record<LazyTab, ReturnType<typeof useRetryableLazy>> = {
-    rewards: useRetryableLazy(loadRewards),
-    explore: useRetryableLazy(loadExplore),
-    tokenomics: useRetryableLazy(loadTokenomics),
-  };
+  const [RewardsScreen, retryRewards] = useRetryableLazy(loadRewards);
+  const [ExploreScreen, retryExplore] = useRetryableLazy(loadExplore);
+  const [TokenomicsScreen, retryTokenomics] = useRetryableLazy(loadTokenomics);
   const [SwapScreen, retrySwap] = useRetryableLazy(loadSwap);
 
   const closeSwap = () => setSwapOpen(false);
-  const [LazyScreen, retry] = isLazy(tab) ? lazy[tab] : [null, undefined];
+  const retry =
+    tab === "rewards"
+      ? retryRewards
+      : tab === "explore"
+        ? retryExplore
+        : tab === "tokenomics"
+          ? retryTokenomics
+          : undefined;
 
   return (
     <ConfigProvider value={config}>
@@ -129,7 +134,7 @@ export function App({ config }: { config: AppConfig }) {
                     onOpenSwap={() => setSwapOpen(true)}
                     onOpenFaucet={() => setFaucetOpen(true)}
                   />
-                ) : LazyScreen === null ? (
+                ) : !isLazy(tab) ? (
                   <BetsScreen
                     initialFilter={betsFilter}
                     onOpenBet={openBet}
@@ -138,7 +143,13 @@ export function App({ config }: { config: AppConfig }) {
                   />
                 ) : (
                   <Suspense fallback={<Loading />}>
-                    <LazyScreen />
+                    {tab === "rewards" ? (
+                      <RewardsScreen />
+                    ) : tab === "explore" ? (
+                      <ExploreScreen onOpenBet={openBet} />
+                    ) : (
+                      <TokenomicsScreen />
+                    )}
                   </Suspense>
                 )}
               </ErrorBoundary>

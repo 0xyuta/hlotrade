@@ -20,6 +20,7 @@ import { solscanUrl } from "../../solana/hloProgram";
 import { useSession } from "../../wallet/session";
 import { friendlySolanaError } from "../../wallet/tx";
 import { fmtPx, fmtUsdc, shortAddr } from "../format";
+import { ShareCardPanel } from "./ShareCardPanel";
 
 const GROUP_CHIPS = [5, 10, 25, 50] as const;
 
@@ -798,6 +799,17 @@ export function BetDetailScreen({
           </p>
         )}
       </section>
+
+      {/* Shareable Challenge / Result PNG Receipt Card */}
+      <ShareCardPanel
+        input={{
+          bet,
+          appOrigin: cfg.appOrigin,
+          cluster: cfg.cluster,
+          viewerAddress: user,
+          txSig: actionMsg?.kind === "ok" ? actionMsg.sig : null,
+        }}
+      />
 
       {/* Collapsible On-Chain Proof & Details drawer for judges */}
       <details className="card proof-drawer">

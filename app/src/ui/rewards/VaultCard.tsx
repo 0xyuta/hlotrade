@@ -18,31 +18,31 @@ export function VaultCard({ data }: { data: RewardsSnapshot }) {
 
   return (
     <section className="card">
-      <div className="row between" style={{ marginBottom: 8 }}>
-        <h2 className="card-h" style={{ margin: 0 }}>The vault</h2>
-        <span className="pill pill-brand">1 in {odds} active rounds</span>
+      <div className="row between wrap" style={{ marginBottom: 8 }}>
+        <h2 className="card-h" style={{ margin: 0 }}>The Vault</h2>
+        <span className="pill pill-brand">1 in {odds} active epochs</span>
       </div>
       <p className="card-sub">
-        10% of each active round&apos;s HLO rewards enters the vault. Every active round checks the Solana blockhash; when the vault pops, 90% distributes to everyone holding points since the last pop.
+        Each active round adds 10% of loser HLO rewards (up to 6.25 HLO/hour) to the vault. Every active round checks the Solana blockhash; when the vault pops, 90% distributes across everyone holding loser vault points since the last pop.
       </p>
 
       <div style={{ margin: "10px 0 12px" }}>
-        <div className="muted small">Current vault balance</div>
+        <div className="muted small">Live vault balance</div>
         <div className="big">{fmtHlo(vaultAmount, 4)} HLO</div>
       </div>
 
       <div className="stat">
-        <span className="k">Active points since last pop</span>
+        <span className="k">Active loser points since last pop</span>
         <span className="v">${fmtFeeUnits(pointsToDisplayMicroUsdc(pointsTotal, ver))}</span>
       </div>
       {data.yours && (
         <div className="stat">
-          <span className="k">Your points (share)</span>
+          <span className="k">Your loser vault points (share)</span>
           <span className="v">${fmtFeeUnits(pointsToDisplayMicroUsdc(userPoints, ver))} ({sharePct}%)</span>
         </div>
       )}
       <div className="stat">
-        <span className="k">Last pop round</span>
+        <span className="k">Last pop epoch</span>
         <span className="v">{lastPop >= 0 ? `#${lastPop}` : "Not popped yet"}</span>
       </div>
 
@@ -55,7 +55,7 @@ export function VaultCard({ data }: { data: RewardsSnapshot }) {
             <table className="table">
               <thead>
                 <tr>
-                  <th>Round</th>
+                  <th>Epoch</th>
                   <th>Slot</th>
                   <th className="num">Distributed</th>
                   <th className="num">Holders</th>

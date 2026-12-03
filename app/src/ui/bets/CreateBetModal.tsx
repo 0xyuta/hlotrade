@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { address, type Address } from "@solana/kit";
-import { betShareUrl, fmtUsdChip, usePlayDollars } from "../../bets/useBets";
+import { betShareUrl, fmtUsdChip, usePlayDollars, type BetView } from "../../bets/useBets";
 import { useConfig } from "../../config/context";
 import type { MarketCategory } from "../../phoenix/categories";
 import { usePhoenix } from "../../phoenix/PhoenixProvider";
@@ -23,6 +23,7 @@ import { friendlySolanaError } from "../../wallet/tx";
 import { CoinIcon } from "../CoinIcon";
 import { fmtPx, fmtUsdc } from "../format";
 import { Modal } from "../Modal";
+import { ShareCardPanel } from "./ShareCardPanel";
 
 const BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
@@ -236,20 +237,61 @@ export function CreateBetModal({
   if (created) {
     const link = betShareUrl(cfg.appOrigin, created.betId);
     const opp = creatorSide === "yes" ? "NO" : "YES";
-    const tweetText = encodeURIComponent(
-      `I just put ${fmtUsdChip(stakeMicro)} on ${creatorSide.toUpperCase()}: "${created.title}". Take ${opp} here — win the pot, or earn HLO! ${link}`,
-    );
+    const nowSec = Math.floor(Date.now() / 1000);
+    const previewBet: BetView = {
+      betId: created.betId,
+      pubkey: "",
+      escrowVault: "",
+      creator: user ?? "",
+      format,
+      mode,
+      status: "open",
+      statusCode: 0,
+      title: created.title,
+      marketSymbol: mode === "price" ? selectedSymbol : "",
+      targetPrice1e6: mode === "price" ? targetPrice1e6 : 0n,
+      comparator,
+      settledPrice1e6: 0n,
+      settledPriceTs: 0,
+      duelStake: stakeMicro,
+      lockTime: nowSec + Math.floor(durationSecs * 0.85),
+      expiryTime: nowSec + durationSecs,
+      forfeitWindowSecs: mode === "referee" ? forfeitSecs : 0,
+      refereeTimeoutSecs: mode === "referee" ? Math.max(forfeitSecs * 2, 3600) : 0,
+      referees: mode === "referee" ? activeRefs : [],
+      refereeVotes: mode === "referee" ? activeRefs.map(() => "none") : [],
+      yesTotal: creatorSide === "yes" ? stakeMicro : 0n,
+      noTotal: creatorSide === "no" ? stakeMicro : 0n,
+      totalPot: stakeMicro,
+      yesCount: creatorSide === "yes" ? 1 : 0,
+      noCount: creatorSide === "no" ? 1 : 0,
+      duelCounterparty: null,
+      creatorSide,
+      proposedOutcome: "none",
+      proposer: null,
+      proposerSide: "none",
+      proposedAt: 0,
+      disputedAt: 0,
+      proofUrl: "",
+      winningSide: "none",
+      settledAt: 0,
+      feeCollected: 0n,
+      payoutPool: 0n,
+      totalPaidOut: 0n,
+      losersEarnHlo: false,
+      positions: user ? [{ user, side: creatorSide, amount: stakeMicro, claimed: false }] : [],
+    };
 
     return (
-      <Modal title="Bet Ready! Send This Link to Your Friend" onClose={() => onCreated(created.betId)}>
+      <Modal title="Bet Ready! Send This Link to Your Friend" onClose={() => onCreated(created.betId)} className="modal-wide">
         <div className="celebrate-card">
           <div className="celebrate-badge">Locked in on Solana</div>
           <h3 style={{ margin: "6px 0 4px", fontSize: 19 }}>{created.title}</h3>
           <p className="muted" style={{ margin: "0 0 14px" }}>
-            You backed <strong>{creatorSide.toUpperCase()}</strong> with <strong>{fmtUsdChip(stakeMicro)}</strong>. Share this link in iMessage, WhatsApp, Telegram, or X so your friend can take {opp}.
+            You backed <strong>{creatorSide.toUpperCase()}</strong> with <strong>{fmtUsdChip(stakeMicro)}</strong>. Share this link or card in iMessage, WhatsApp, Telegram, or X so your friend can take {opp}.
           </p>
 
-          <div className="share-link-box">
+          <div className="share-link-box" style={{ marginBottom: 14 }}>
             <span className="mono small break">{link}</span>
             <button
               type="button"
@@ -264,20 +306,21 @@ export function CreateBetModal({
             </button>
           </div>
 
+          <ShareCardPanel
+            compact
+            input={{
+              bet: previewBet,
+              appOrigin: cfg.appOrigin,
+              cluster: cfg.cluster,
+              viewerAddress: user,
+              txSig: created.sig,
+            }}
+          />
+
           <div className="row wrap" style={{ marginTop: 14 }}>
-            <a
-              className="btn"
-              style={{ flex: 1 }}
-              href={`https://x.com/intent/tweet?text=${tweetText}`}
-              target="_blank"
-              rel="noreferrer"
-            >
-              Share on X
-            </a>
             <button
               type="button"
-              className="btn primary"
-              style={{ flex: 1 }}
+              className="btn primary wide"
               onClick={() => onCreated(created.betId)}
             >
               Open Bet Page

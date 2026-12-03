@@ -810,6 +810,92 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; text
 .bottom-btn.on { color: var(--brand); }
 .bottom-btn.bottom-cta { color: var(--brand-deep); }
 
+/* Day 4: Shareable Canvas Cards, Rewards Proof Drawer, Explore Stats Bar, Tokenomics Buckets */
+.share-card-panel { padding: 18px; }
+.share-card-compact { text-align: left; }
+.share-canvas-wrap {
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: #F4FCFB;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
+}
+.share-canvas { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; }
+
+.rewards-banner {
+  background: linear-gradient(135deg, #FFFFFF 0%, #F0FDFA 65%, #ECFEFF 100%);
+  border-color: #CCFBF1;
+}
+.proof-inline {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--card-2);
+  overflow: hidden;
+}
+.proof-inline-summary {
+  padding: 10px 12px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--brand-deep);
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.proof-inline-summary::-webkit-details-marker { display: none; }
+.proof-inline-summary::after { content: "▾"; font-size: 13px; color: var(--muted); }
+.proof-inline[open] .proof-inline-summary::after { content: "▴"; }
+.proof-inline-body { padding: 4px 12px 10px; border-top: 1px solid var(--line); }
+
+.stats-bar-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+.stat-tile { display: flex; flex-direction: column; gap: 5px; justify-content: center; }
+.progress-track {
+  height: 10px;
+  border-radius: 999px;
+  background: var(--card-2);
+  border: 1px solid var(--line);
+  overflow: hidden;
+  margin: 4px 0;
+}
+.progress-fill {
+  height: 100%;
+  background: var(--ring);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.bucket-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.bucket-card {
+  padding: 16px;
+  border-radius: var(--radius-s);
+  background: #FAFDFE;
+  border: 1px solid var(--line);
+}
+
+.settled-bets-list { display: flex; flex-direction: column; gap: 10px; }
+.settled-bet-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 14px;
+  border-radius: var(--radius-s);
+  border: 1px solid var(--line);
+  background: var(--card);
+  text-decoration: none;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.settled-bet-row:hover { border-color: #99F6E4; background: #F0FDFA; }
+
 /* Responsive rules */
 @media (min-width: 861px) {
   .topbar { flex-wrap: nowrap; }
@@ -822,7 +908,8 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; text
 @media (max-width: 1100px) { .hide-narrow { display: none; } }
 @media (max-width: 860px) {
   .app.has-bottom-nav { padding-bottom: calc(74px + env(safe-area-inset-bottom)); }
-  .grid2, .bets-grid, .how-strip { grid-template-columns: 1fr; }
+  .grid2, .bets-grid, .how-strip, .bucket-grid { grid-template-columns: 1fr; }
+  .stats-bar-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .contract-row { grid-template-columns: minmax(0, 1fr); }
   .topbar { min-height: 56px; flex-wrap: nowrap; gap: 8px; padding: 0 14px; }
   .topbar-actions { flex-wrap: nowrap; gap: 6px; }
@@ -845,7 +932,7 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; text
 @media (max-width: 560px) {
   .main { padding: 14px 12px 24px; }
   .hero-banner { padding: 20px 16px; border-radius: 18px; }
-  .choice-grid, .market-chip-grid { grid-template-columns: 1fr; }
+  .choice-grid, .market-chip-grid, .stats-bar-4 { grid-template-columns: 1fr; }
   .wizard-steps { grid-template-columns: 1fr; }
   .step-track { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .btn, .btn.small, .tab, .seg > button, .menu-item, .chip-btn, .filter-pill { min-height: 44px; }

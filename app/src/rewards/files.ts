@@ -25,6 +25,12 @@ export interface CheckpointFile {
   effectivePriceMicroUsdc?: string;
   eBound?: string;
   vaultBound?: string;
+  cumulativeEmissionCap?: string;
+  emitted?: string;
+  toLosers?: string;
+  toVault?: string;
+  settledBetCount?: number;
+  refundedBetCount?: number;
   publishedAt: number;
   table: string;
 }
@@ -104,6 +110,12 @@ function normalizeCheckpoint(raw: Record<string, unknown>): CheckpointFile {
     effectivePriceMicroUsdc: raw.effectivePriceMicroUsdc !== undefined ? String(raw.effectivePriceMicroUsdc) : undefined,
     eBound: raw.eBound !== undefined ? String(raw.eBound) : undefined,
     vaultBound: raw.vaultBound !== undefined ? String(raw.vaultBound) : undefined,
+    cumulativeEmissionCap: raw.cumulativeEmissionCap !== undefined ? String(raw.cumulativeEmissionCap) : undefined,
+    emitted: raw.emitted !== undefined ? String(raw.emitted) : undefined,
+    toLosers: raw.toLosers !== undefined ? String(raw.toLosers) : undefined,
+    toVault: raw.toVault !== undefined ? String(raw.toVault) : undefined,
+    settledBetCount: raw.settledBetCount !== undefined ? Number(raw.settledBetCount) : undefined,
+    refundedBetCount: raw.refundedBetCount !== undefined ? Number(raw.refundedBetCount) : undefined,
     publishedAt: Number(raw.publishedAt ?? 0),
     table: String(raw.table ?? ""),
   };
@@ -181,6 +193,21 @@ export async function fetchCheckpointFile(
   if (epochRaw) return normalizeCheckpoint(epochRaw);
   const legacyRaw = await fetchJsonOrNull<Record<string, unknown>>(`${base}checkpoints/${epochOrMinute}.json`, fetchFn);
   return legacyRaw ? normalizeCheckpoint(legacyRaw) : null;
+}
+
+/** Fetches up to `count` recent archived epoch files in parallel (newest first). */
+export async function fetchRecentEpochFiles(
+  rewardsBase: string,
+  latestEpoch: number,
+  count = 8,
+  fetchFn: typeof fetch = fetch,
+): Promise<CheckpointFile[]> {
+  if (!Number.isInteger(latestEpoch) || latestEpoch < 0) return [];
+  const start = Math.max(0, latestEpoch - count + 1);
+  const ids: number[] = [];
+  for (let e = latestEpoch; e >= start; e--) ids.push(e);
+  const results = await Promise.all(ids.map((e) => fetchCheckpointFile(rewardsBase, e, fetchFn).catch(() => null)));
+  return results.filter((x): x is CheckpointFile => x !== null);
 }
 
 export async function fetchUserEntry(

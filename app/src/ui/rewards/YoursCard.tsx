@@ -5,7 +5,7 @@ import type { RewardsSnapshot } from "../../rewards/useRewards";
 import { buildClaimIxs, solscanUrl } from "../../solana/hloProgram";
 import { useSession } from "../../wallet/session";
 import { CLAIM_CU, friendlySolanaError } from "../../wallet/tx";
-import { fmtFeeUnits, fmtHlo } from "../format";
+import { fmtFeeUnits, fmtHlo, shortAddr } from "../format";
 
 export function YoursCard({ data, onReload }: { data: RewardsSnapshot; onReload(): Promise<void> }) {
   const cfg = useConfig();
@@ -42,29 +42,29 @@ export function YoursCard({ data, onReload }: { data: RewardsSnapshot; onReload(
 
   return (
     <section className="card">
-      <div className="row between" style={{ marginBottom: 8 }}>
-        <h2 className="card-h" style={{ margin: 0 }}>Your rewards</h2>
+      <div className="row between wrap" style={{ marginBottom: 8 }}>
+        <h2 className="card-h" style={{ margin: 0 }}>Your HLO Rewards</h2>
         {y && y.proofMatchesChain && y.grossClaimable > 0n && (
-          <span className="pill pill-good">Proof verified</span>
+          <span className="pill pill-good">SHA-256 Proof Verified</span>
         )}
       </div>
       <p className="card-sub">
-        Every active trading minute emits 1.0 HLO across traders in proportion to counted fees. Claiming mints 90% to your wallet and leaves 10% refining for remaining unclaimed holders.
+        Only the losing side of settled bets earns HLO — winners already take 98% of the pot. Claiming sends 90% instantly to your wallet and leaves 10% refining for remaining unclaimed holders.
       </p>
 
       {!user ? (
         <p className="note">Connect your Solana wallet to check your unclaimed HLO rewards and claim on-chain.</p>
       ) : !data.chain.initialized ? (
-        <p className="note">The HLO Solana program has not been initialized on this cluster yet.</p>
+        <p className="note">The HLO Solana program has not been initialized on this network yet.</p>
       ) : (
         <>
           <div style={{ margin: "10px 0 12px" }}>
-            <div className="muted small">Unclaimed (gross)</div>
+            <div className="muted small">Unclaimed balance (gross)</div>
             <div className="big">{fmtHlo(y?.grossClaimable ?? 0n, 4)} HLO</div>
           </div>
 
           <div className="stat">
-            <span className="k">You receive (90%)</span>
+            <span className="k">Instant payout (90%)</span>
             <span className="v up">{fmtHlo(y?.paid ?? 0n, 4)} HLO</span>
           </div>
           <div className="stat">
@@ -80,13 +80,13 @@ export function YoursCard({ data, onReload }: { data: RewardsSnapshot; onReload(
             <span className="v">{fmtHlo(y?.claimed ?? 0n, 4)} HLO</span>
           </div>
           <div className="stat">
-            <span className="k">From trading / vault / refining</span>
+            <span className="k">Lost bets / vault / refining</span>
             <span className="v">
               {fmtHlo(y?.mined ?? 0n, 2)} / {fmtHlo(y?.fromVault ?? 0n, 2)} / {fmtHlo(y?.refinedEarned ?? 0n, 2)}
             </span>
           </div>
           <div className="stat">
-            <span className="k">Counted fees</span>
+            <span className="k">Settled loser fee weight</span>
             <span className="v">${fmtFeeUnits(y?.fees ?? 0n)}</span>
           </div>
 
@@ -95,17 +95,18 @@ export function YoursCard({ data, onReload }: { data: RewardsSnapshot; onReload(
           )}
           {y && y.grossClaimable > 0n && !y.rootSynced && (
             <p className="note" style={{ marginTop: 10 }}>
-              A new checkpoint is publishing. Refresh in a moment once the proof file matches the latest on-chain root.
+              A new round is publishing. Refresh in a moment once the proof file matches the latest on-chain root.
             </p>
           )}
           {y && y.grossClaimable > 0n && y.rootSynced && !y.proofMatchesChain && (
             <p className="error" style={{ marginTop: 10 }}>
-              Local Merkle proof check failed against the on-chain root. Claiming is blocked for safety.
+              Local SHA-256 Merkle proof check failed against the on-chain root. Claiming is blocked for safety.
             </p>
           )}
 
           <div style={{ marginTop: 12 }}>
             <button
+              type="button"
               className="btn primary wide"
               disabled={busy || !y?.canClaim}
               onClick={() => void onClaim()}
@@ -113,13 +114,45 @@ export function YoursCard({ data, onReload }: { data: RewardsSnapshot; onReload(
               {busy
                 ? "Claiming…"
                 : y && y.canClaim
-                  ? `Claim ${fmtHlo(y.paid, 4)} HLO (90%)`
+                  ? `Claim HLO (${fmtHlo(y.paid, 4)})`
                   : "Nothing to claim yet"}
             </button>
           </div>
 
+          <details className="proof-inline" style={{ marginTop: 12 }}>
+            <summary className="proof-inline-summary">Verify Proof on Solana</summary>
+            <div className="proof-inline-body">
+              <div className="stat">
+                <span className="k">Client SHA-256 check</span>
+                <span className={`v ${y?.proofMatchesChain ? "up" : "muted"}`}>
+                  {y && y.entitlement > 0n
+                    ? y.proofMatchesChain
+                      ? "Matched on-chain root"
+                      : "Pending sync"
+                    : "No leaf yet"}
+                </span>
+              </div>
+              <div className="stat">
+                <span className="k">Merkle path depth</span>
+                <span className="v">{y?.proof.length ?? 0} hashes</span>
+              </div>
+              <div className="stat">
+                <span className="k">On-chain root</span>
+                <span className="v mono">{config?.hasSettled ? shortAddr(config.latestRoot) : "—"}</span>
+              </div>
+              <div className="stat">
+                <span className="k">Global Config PDA</span>
+                <span className="v">
+                  <a href={solscanUrl(cfg.cluster, "account", data.chain.configPda)} target="_blank" rel="noreferrer">
+                    {shortAddr(data.chain.configPda)}
+                  </a>
+                </span>
+              </div>
+            </div>
+          </details>
+
           {msg && (
-            <p className={msg.kind === "ok" ? "note" : "error"} style={{ marginTop: 10 }}>
+            <p className={msg.kind === "ok" ? "success-box" : "error"} style={{ marginTop: 10 }}>
               {msg.text}{" "}
               {msg.sig && (
                 <a href={solscanUrl(cfg.cluster, "tx", msg.sig)} target="_blank" rel="noreferrer">

@@ -94,7 +94,7 @@ export function StakingCard({ data, onReload }: { data: RewardsSnapshot; onReloa
         <span className="pill pill-plain">No lock</span>
       </div>
       <p className="card-sub">
-        10% of bought-back HLO enters the staking reward vault and drips smoothly over 24 hours across active stakers. Unstake any time.
+        10% of hourly HLO buybacks enters the staking reward vault and drips smoothly over 24 hours across active stakers. Unstake any time.
       </p>
 
       <div className="stat">
@@ -172,7 +172,7 @@ export function StakingCard({ data, onReload }: { data: RewardsSnapshot; onReloa
           </form>
 
           {msg && (
-            <p className={msg.kind === "ok" ? "note" : "error"} style={{ marginTop: 10 }}>
+            <p className={msg.kind === "ok" ? "success-box" : "error"} style={{ marginTop: 10 }}>
               {msg.text}{" "}
               {msg.sig && (
                 <a href={solscanUrl(cfg.cluster, "tx", msg.sig)} target="_blank" rel="noreferrer">

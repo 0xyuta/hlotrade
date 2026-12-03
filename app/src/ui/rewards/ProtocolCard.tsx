@@ -61,6 +61,14 @@ export function ProtocolCard({ data }: { data: RewardsSnapshot }) {
           </a>
         </span>
       </div>
+      <div className="stat">
+        <span className="k">Bets escrow program</span>
+        <span className="v">
+          <a href={solscanUrl(cfg.cluster, "account", cfg.betsProgramId)} target="_blank" rel="noreferrer">
+            {shortAddr(cfg.betsProgramId)}
+          </a>
+        </span>
+      </div>
     </section>
   );
 }
