@@ -169,7 +169,7 @@ function makeOnChainBet(overrides: Partial<BetAccountData> = {}): BetAccountData
   };
 }
 
-function makeWorkerEnv(r2Files: Record<string, string> = {}): Env {
+function makeWorkerEnv(r2Files: Record<string, string | Uint8Array> = {}): Env {
   return {
     HLO_NETWORK: "devnet",
     PUBLIC_ORIGIN: "https://app.hlotrade.xyz",
@@ -178,16 +178,37 @@ function makeWorkerEnv(r2Files: Record<string, string> = {}): Env {
     ASSETS: {
       fetch: async () =>
         new Response(
-          `<!doctype html><html><head><title>HLO</title><meta property="og:title" content="HLO" /></head><body><div id="root"></div></body></html>`,
+          `<!doctype html><html><head><title>HLO</title><meta property="og:title" content="HLO" /><meta property="og:image" content="https://app.hlotrade.xyz/og-default.png" /></head><body><div id="root"></div></body></html>`,
           { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
         ),
     },
     REGISTRY: {
       head: async (key: string) => (key in r2Files ? {} : null),
-      get: async (key: string) =>
-        key in r2Files
-          ? { body: null, text: async () => r2Files[key] }
-          : null,
+      get: async (key: string) => {
+        if (!(key in r2Files)) return null;
+        const val = r2Files[key];
+        if (val instanceof Uint8Array) {
+          return {
+            body: new ReadableStream({
+              start(c) {
+                c.enqueue(val);
+                c.close();
+              },
+            }),
+            httpMetadata: { contentType: key.endsWith(".png") ? "image/png" : "application/octet-stream" },
+          };
+        }
+        return {
+          body: new ReadableStream({
+            start(c) {
+              c.enqueue(new TextEncoder().encode(val));
+              c.close();
+            },
+          }),
+          httpMetadata: { contentType: "application/json" },
+          text: async () => val,
+        };
+      },
       put: async () => ({}),
     },
   };
@@ -366,13 +387,17 @@ describe("Cloudflare Worker Solana Actions v2 (Blinks) & OG unfurling", () => {
       referees: [],
     };
     const html = `<!doctype html><html><head><title>HLO</title><meta property="og:title" content="Old" /></head><body></body></html>`;
-    const injected = injectBetOgMeta(html, bet, "https://app.hlotrade.xyz");
+    const injected = injectBetOgMeta(html, bet, "https://app.hlotrade.xyz", "devnet");
     expect(injected).toContain('content="https://app.hlotrade.xyz/predict/7"');
-    expect(injected).toContain('content="https://app.hlotrade.xyz/og-default.png"');
+    expect(injected).toContain('property="og:image" content="https://app.hlotrade.xyz/rewards/devnet/bets/7.png?v=open-25000000-0"');
+    expect(injected).toContain('name="twitter:image" content="https://app.hlotrade.xyz/rewards/devnet/bets/7.png?v=open-25000000-0"');
+    expect(injected).toContain('property="og:image:width" content="1200"');
+    expect(injected).toContain('property="og:image:height" content="630"');
     expect(injected).toContain("&quot;SOL&quot; &lt;pass&gt;");
     expect(injected).toContain('name="twitter:card" content="summary_large_image"');
 
-    // End-to-end through worker `handle()` for both GET /predict/7 and fallback GET /bet/7
+    // End-to-end through worker `handle()` for both GET /predict/7 and fallback GET /bet/7 + PNG serving + HTML no-cache
+    const fakePng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     const env = makeWorkerEnv({
       "devnet/bets/7.json": JSON.stringify({
         ...bet,
@@ -382,16 +407,33 @@ describe("Cloudflare Worker Solana Actions v2 (Blinks) & OG unfurling", () => {
         noTotal: "0",
         targetPrice1e6: "160000000",
       }),
+      "devnet/bets/7.png": fakePng,
     });
     const res = await handle(new Request("https://app.hlotrade.xyz/predict/7"), env, { country: "JP" });
     expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-cache");
     const out = await res.text();
     expect(out).toContain("og:title");
     expect(out).toContain("Predict $25:");
+    expect(out).toContain("rewards/devnet/bets/7.png?v=open-25000000-0");
 
     const fallbackRes = await handle(new Request("https://app.hlotrade.xyz/bet/7"), env, { country: "JP" });
     expect(fallbackRes.status).toBe(200);
-    expect(await fallbackRes.text()).toContain("Predict $25:");
+    expect(fallbackRes.headers.get("cache-control")).toBe("no-cache");
+    const fallbackOut = await fallbackRes.text();
+    expect(fallbackOut).toContain("Predict $25:");
+    expect(fallbackOut).toContain("rewards/devnet/bets/7.png?v=open-25000000-0");
+
+    // Root HTML serves Cache-Control: no-cache
+    const rootRes = await handle(new Request("https://app.hlotrade.xyz/"), env, { country: "JP" });
+    expect(rootRes.status).toBe(200);
+    expect(rootRes.headers.get("cache-control")).toBe("no-cache");
+
+    // Per-prediction PNG card serves from R2 with image/png
+    const pngRes = await handle(new Request("https://app.hlotrade.xyz/rewards/devnet/bets/7.png"), env, { country: "JP" });
+    expect(pngRes.status).toBe(200);
+    expect(pngRes.headers.get("content-type")).toBe("image/png");
+    expect(pngRes.headers.get("cache-control")).toContain("max-age=300");
   });
 });
 

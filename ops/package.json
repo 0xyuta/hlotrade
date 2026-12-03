@@ -16,6 +16,7 @@
     "@ellipsis-labs/rise": "0.11.1",
     "@hlo/calc": "file:../calc",
     "@noble/hashes": "^2.0.1",
+    "@resvg/resvg-js": "^2.6.2",
     "@scure/base": "^2.0.0",
     "@solana/kit": "8.5.0",
     "aws4fetch": "1.0.20"

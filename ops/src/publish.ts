@@ -17,12 +17,12 @@ export interface PutOpts {
 }
 
 export interface Publisher {
-  put(path: string, body: string, contentType: string, opts?: PutOpts): Promise<void>;
+  put(path: string, body: string | Uint8Array<ArrayBuffer>, contentType: string, opts?: PutOpts): Promise<void>;
 }
 
 export class LocalPublisher implements Publisher {
   constructor(private readonly dir: string) {}
-  async put(path: string, body: string, _contentType?: string, _opts?: PutOpts) {
+  async put(path: string, body: string | Uint8Array<ArrayBuffer>, _contentType?: string, _opts?: PutOpts) {
     const p = join(this.dir, path);
     mkdirSync(dirname(p), { recursive: true });
     writeFileSync(`${p}.tmp`, body);
@@ -33,18 +33,19 @@ export class LocalPublisher implements Publisher {
 /** Cloudflare R2, read by the app through the bucket's public URL. Untrusted: the app checks every proof against the on-chain root. */
 export class R2Publisher implements Publisher {
   constructor(private readonly r2: Pick<R2, "put">, private readonly prefix: string) {}
-  async put(path: string, body: string, contentType: string, opts: PutOpts = {}) {
+  async put(path: string, body: string | Uint8Array<ArrayBuffer>, contentType: string, opts: PutOpts = {}) {
     const headers: Record<string, string> = { "content-type": contentType };
     if (opts.maxAgeSeconds !== undefined) headers["cache-control"] = `public, max-age=${opts.maxAgeSeconds}`;
     if (opts.gzip) headers["content-encoding"] = "gzip";
-    await this.r2.put(`${this.prefix}${path}`, opts.gzip ? gzipSync(body) : body, headers);
+    const payload = opts.gzip ? gzipSync(body) : body;
+    await this.r2.put(`${this.prefix}${path}`, payload, headers);
   }
 }
 
 /** Publishes directly to Cloudflare R2 using the authenticated `wrangler` CLI (no S3 keys needed). */
 export class WranglerR2Publisher implements Publisher {
   constructor(private readonly bucket: string, private readonly prefix: string) {}
-  async put(path: string, body: string, contentType: string, opts: PutOpts = {}) {
+  async put(path: string, body: string | Uint8Array<ArrayBuffer>, contentType: string, opts: PutOpts = {}) {
     const tmp = join(tmpdir(), `hlo-r2-${Date.now()}-${Math.random().toString(36).slice(2)}.bin`);
     writeFileSync(tmp, body);
     const args = [

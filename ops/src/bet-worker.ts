@@ -38,6 +38,7 @@ import {
   type PositionAccountData,
 } from "./bets-program.js";
 import {
+  betCardPath,
   betFilePath,
   BETS_INDEX_PATH,
   buildBetPublicView,
@@ -54,6 +55,7 @@ import {
   fetchGlobalConfig,
   sendAndConfirmIxs,
 } from "./hlo-program.js";
+import { OG_CARD_RENDER_VERSION, renderBetOgPng } from "./og-card.js";
 import { EpochPriceSampler, PhoenixMarkPriceBuffer, type PhoenixPriceFeed } from "./price-oracle.js";
 import { makePublisher, toJson, type Publisher } from "./publish.js";
 import { fetchActiveEpochSeed, makeSolanaSeedRpc, type SeedRpc } from "./seed.js";
@@ -70,6 +72,7 @@ export interface BetWorkerPersistedState {
   latestRoot: Hash32 | null;
   accountedBetIds: string[];
   publishedBetHashes: Record<string, string>;
+  publishedBetCardHashes?: Record<string, string>;
   publishedBetsIndexHash: string | null;
 }
 
@@ -336,10 +339,11 @@ export async function runBetWorkerTick(args: {
   }
 
   const publishedBetHashes: Record<string, string> = { ...(saved?.publishedBetHashes ?? {}) };
+  const publishedBetCardHashes: Record<string, string> = { ...(saved?.publishedBetCardHashes ?? {}) };
   let publishedBetsIndexHash = saved?.publishedBetsIndexHash ?? null;
   const accountedBetIds = new Set<string>(saved?.accountedBetIds ?? []);
 
-  // 4. Publish updated bets/<id>.json and bets/index.json (content-hash deduped)
+  // 4. Publish updated bets/<id>.json, bets/<id>.png OG cards, and bets/index.json (content-hash deduped)
   const publishNow = Math.floor(Date.now() / 1000);
   const betViews = bets.map((bet) =>
     buildBetPublicView({
@@ -363,6 +367,17 @@ export async function runBetWorkerTick(args: {
         await publisher.put(betFilePath(view.betId), toJson(view), "application/json", { maxAgeSeconds: 5 });
         publishedBetHashes[view.betId] = hash;
         betsFeedChanged = true;
+      }
+      const cardHash = `${OG_CARD_RENDER_VERSION}:${hash}`;
+      if (publishedBetCardHashes[view.betId] !== cardHash) {
+        try {
+          const pngBytes = renderBetOgPng(view);
+          await publisher.put(betCardPath(view.betId), pngBytes, "image/png", { maxAgeSeconds: 300 });
+          publishedBetCardHashes[view.betId] = cardHash;
+          betsFeedChanged = true;
+        } catch (e) {
+          console.error(`og card render/upload #${view.betId} error: ${(e as Error).message}`);
+        }
       }
     }
     const indexObj = buildBetsIndexFile({
@@ -564,6 +579,7 @@ export async function runBetWorkerTick(args: {
         latestRoot,
         accountedBetIds: [...accountedBetIds],
         publishedBetHashes,
+        publishedBetCardHashes,
         publishedBetsIndexHash,
       };
       store.writeJson("bet-worker-state", stateSnapshot);
@@ -609,8 +625,9 @@ export async function runBetWorkerTick(args: {
       }
       await publisher.put(LATEST_PATH, toJson(lastBatchFiles.latest), "application/json", { maxAgeSeconds: 0 });
     }
-  } else if (!dryRun && betsFeedChanged) {
-    // Persist updated bet content hashes even when no epoch settled this tick
+  }
+  if (!dryRun && betsFeedChanged && epochsSettled.length === 0) {
+    // Persist updated bet content & OG card hashes even when no epoch settled this tick
     const stateSnapshot: BetWorkerPersistedState = {
       v: 2,
       calcJson: serializeEpochState(calc),
@@ -622,6 +639,7 @@ export async function runBetWorkerTick(args: {
       latestRoot,
       accountedBetIds: [...accountedBetIds],
       publishedBetHashes,
+      publishedBetCardHashes,
       publishedBetsIndexHash,
     };
     store.writeJson("bet-worker-state", stateSnapshot);

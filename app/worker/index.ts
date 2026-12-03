@@ -22,9 +22,17 @@ const api = (status: number, error: string) =>
     headers: { "content-type": "application/json", "cache-control": "no-store" },
   });
 
-const SAFE_R2_KEY_RE = /^[a-z0-9/_-]+\.json$/i;
+const SAFE_R2_KEY_RE = /^[a-z0-9/_-]+\.(?:json|png)$/i;
 const BET_PAGE_RE = /^\/(?:predict|bet)\/([1-9]\d{0,17})\/?$/;
 const ACTION_BET_RE = /^\/api\/actions\/bet\/([^/]+)\/?$/;
+
+function withHtmlNoCache(res: Response): Response {
+  const ct = res.headers.get("content-type") ?? "";
+  if (!ct.toLowerCase().includes("text/html")) return res;
+  const headers = new Headers(res.headers);
+  headers.set("cache-control", "no-cache");
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
 
 async function serveRewardsObject(pathname: string, env: Env): Promise<Response> {
   const key = pathname.slice("/rewards/".length);
@@ -33,10 +41,14 @@ async function serveRewardsObject(pathname: string, env: Env): Promise<Response>
   }
   const obj = await env.REGISTRY.get(key);
   if (!obj || !obj.body) return api(404, "Not found.");
+  const isPng = key.toLowerCase().endsWith(".png");
   const headers = new Headers();
-  headers.set("content-type", obj.httpMetadata?.contentType || "application/json");
+  headers.set("content-type", obj.httpMetadata?.contentType || (isPng ? "image/png" : "application/json"));
   const immutable = key.includes("/checkpoints/") || key.includes("/epochs/");
-  headers.set("cache-control", immutable ? "public, max-age=31536000, immutable" : "no-store");
+  headers.set(
+    "cache-control",
+    immutable ? "public, max-age=31536000, immutable" : isPng ? "public, max-age=300, stale-while-revalidate=600" : "no-store",
+  );
   const body =
     obj.httpMetadata?.contentEncoding === "gzip"
       ? obj.body.pipeThrough(new DecompressionStream("gzip"))
@@ -89,7 +101,7 @@ export async function handle(request: Request, env: Env, cf: Cf | undefined): Pr
     );
   }
 
-  // Dynamic Open Graph / Twitter Card meta injection for shared `/bet/:id` links
+  // Dynamic Open Graph / Twitter Card meta injection for shared `/predict/:id` and `/bet/:id` links
   const betMatch = BET_PAGE_RE.exec(url.pathname);
   if (betMatch && (request.method === "GET" || request.method === "HEAD")) {
     const indexRes = await env.ASSETS.fetch(
@@ -101,27 +113,27 @@ export async function handle(request: Request, env: Env, cf: Cf | undefined): Pr
         if (bet) {
           const html = await indexRes.text();
           const origin = env.PUBLIC_ORIGIN?.trim() || DEFAULT_PUBLIC_ORIGIN;
-          const rewritten = injectBetOgMeta(html, bet, origin);
+          const clusterPrefix = env.HLO_NETWORK === "solana" ? "mainnet-beta" : "devnet";
+          const rewritten = injectBetOgMeta(html, bet, origin, clusterPrefix);
           const headers = new Headers(indexRes.headers);
           headers.set("content-type", "text/html; charset=utf-8");
-          headers.set("cache-control", "no-store");
+          headers.set("cache-control", "no-cache");
           return withSecurityHeaders(new Response(rewritten, { status: 200, headers }));
         }
       } catch {
-        // Fall back to base SPA HTML if R2/RPC lookup fails
+        // Fall back to base SPA HTML (with og-default.png) if R2/RPC lookup fails
       }
     }
-    return withSecurityHeaders(indexRes);
+    return withSecurityHeaders(withHtmlNoCache(indexRes));
   }
 
   const res = await env.ASSETS.fetch(request);
   if (res.status === 404 && (request.method === "GET" || request.method === "HEAD")) {
     void res.body?.cancel().catch(() => undefined);
-    return withSecurityHeaders(
-      await env.ASSETS.fetch(new Request(new URL("/", url), { method: request.method, headers: request.headers })),
-    );
+    const spaRes = await env.ASSETS.fetch(new Request(new URL("/", url), { method: request.method, headers: request.headers }));
+    return withSecurityHeaders(withHtmlNoCache(spaRes));
   }
-  return withSecurityHeaders(res);
+  return withSecurityHeaders(withHtmlNoCache(res));
 }
 
 export default {

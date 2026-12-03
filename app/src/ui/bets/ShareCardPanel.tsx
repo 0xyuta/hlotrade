@@ -6,6 +6,9 @@ import {
   copyBetCardImage,
   downloadBetCardPng,
   drawBetCard,
+  getCachedHaloLogoImage,
+  loadHaloLogoImage,
+  tryCopyBetCardToClipboard,
   type CardRenderInput,
 } from "../../cards/renderCard";
 
@@ -25,13 +28,27 @@ export function ShareCardPanel({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    try {
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
-      drawBetCard(ctx, spec);
-    } catch {
-      // Non-canvas environment (e.g. jsdom unit test)
+    let alive = true;
+    const render = (logoImg: HTMLImageElement | null) => {
+      if (!alive) return;
+      try {
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+        drawBetCard(ctx, spec, logoImg);
+      } catch {
+        // Non-canvas environment (e.g. jsdom unit test)
+      }
+    };
+    const cached = getCachedHaloLogoImage();
+    render(cached);
+    if (!cached) {
+      void loadHaloLogoImage().then((img) => {
+        if (img) render(img);
+      });
     }
+    return () => {
+      alive = false;
+    };
   }, [spec]);
 
   async function onDownload() {
@@ -62,7 +79,17 @@ export function ShareCardPanel({
     }
   }
 
-  const tweetHref = `https://x.com/intent/tweet?text=${encodeURIComponent(spec.tweetText)}`;
+  async function onShareOnX() {
+    const copied = await tryCopyBetCardToClipboard(input);
+    setStatus(
+      copied
+        ? "Card copied! Press Cmd+V in X to attach it, or hit Post for the live preview card."
+        : "Opening X — hit Post to show the live preview card.",
+    );
+    setTimeout(() => setStatus(null), 5000);
+  }
+
+  const tweetHref = `https://x.com/intent/post?text=${encodeURIComponent(spec.tweetText)}`;
 
   return (
     <div className={compact ? "share-card-compact" : "card share-card-panel"}>
@@ -97,7 +124,13 @@ export function ShareCardPanel({
         <button type="button" className="btn small" disabled={busy} onClick={() => void onCopyImage()}>
           Copy Image
         </button>
-        <a className="btn small" href={tweetHref} target="_blank" rel="noreferrer">
+        <a
+          className="btn small"
+          href={tweetHref}
+          target="_blank"
+          rel="noreferrer"
+          onClick={() => void onShareOnX()}
+        >
           Share on X
         </a>
       </div>

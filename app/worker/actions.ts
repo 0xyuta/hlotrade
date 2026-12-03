@@ -553,11 +553,17 @@ function escapeHtmlAttr(s: string): string {
 }
 
 /** Injects dynamic chat-friendly Open Graph & Twitter Card metadata into HTML for `/predict/:id` and `/bet/:id`. */
-export function injectBetOgMeta(html: string, bet: WorkerBetSummary, origin: string): string {
+export function injectBetOgMeta(
+  html: string,
+  bet: WorkerBetSummary,
+  origin: string,
+  clusterPrefix: "devnet" | "mainnet-beta" = "devnet",
+): string {
   const cleanOrigin = origin.replace(/\/$/, "");
   const totalPot = bet.yesTotal + bet.noTotal;
   const pageUrl = `${cleanOrigin}/predict/${bet.betId.toString()}`;
-  const ogImage = `${cleanOrigin}/og-default.png`;
+  const cardVersion = `${bet.status}-${bet.yesTotal.toString()}-${bet.noTotal.toString()}`;
+  const ogImage = `${cleanOrigin}/rewards/${clusterPrefix}/bets/${bet.betId.toString()}.png?v=${encodeURIComponent(cardVersion)}`;
 
   const ogTitle =
     bet.format === "duel" && bet.status === "open"
@@ -569,7 +575,7 @@ export function injectBetOgMeta(html: string, bet: WorkerBetSummary, origin: str
     bet.status === "settled"
       ? `${bet.winningSide.toUpperCase()} won the ${fmtDollars(totalPot)} pot! Win the pot, or mine HLO.`
       : bet.status === "refunded"
-        ? `Prediction refunded (99% returned) on HLO.`
+        ? `Prediction refunded (99% returned) on HLO. Win the pot, or mine HLO.`
         : bet.format === "duel"
           ? `1-on-1 matchup · ${fmtDollars(bet.duelStake)} backed ${bet.creatorSide.toUpperCase()} · Back ${opp} on app.hlotrade.xyz. Win the pot, or mine HLO.`
           : `Group pool · ${fmtDollars(totalPot)} pot (${fmtDollars(bet.yesTotal)} YES / ${fmtDollars(bet.noTotal)} NO). Win the pot, or mine HLO.`;
@@ -593,6 +599,9 @@ export function injectBetOgMeta(html: string, bet: WorkerBetSummary, origin: str
     `    <meta property="og:title" content="${eTitle}" />`,
     `    <meta property="og:description" content="${eDesc}" />`,
     `    <meta property="og:image" content="${eImg}" />`,
+    `    <meta property="og:image:type" content="image/png" />`,
+    `    <meta property="og:image:width" content="1200" />`,
+    `    <meta property="og:image:height" content="630" />`,
     `    <meta name="twitter:card" content="summary_large_image" />`,
     `    <meta name="twitter:title" content="${eTitle}" />`,
     `    <meta name="twitter:description" content="${eDesc}" />`,

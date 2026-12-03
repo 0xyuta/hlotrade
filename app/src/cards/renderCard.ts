@@ -345,24 +345,56 @@ function wrapLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: number
   return lines.slice(0, maxLines);
 }
 
-function drawHaloMark(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number): void {
-  ctx.save();
-  const grad = ctx.createLinearGradient(cx - r, cy - r, cx + r, cy + r);
-  grad.addColorStop(0, "#0ABAB5");
-  grad.addColorStop(1, "#088B87");
-  ctx.fillStyle = grad;
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.fill();
+/** Exact canonical HLO brand mark from `app/public/halo.svg` & `app/src/ui/Logo.tsx` (geometry in 512x512). */
+export const HALO_LOGO_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">' +
+  '<defs>' +
+  '<linearGradient id="b" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#061716"/><stop offset="1" stop-color="#0B2A28"/></linearGradient>' +
+  '<linearGradient id="r" gradientUnits="userSpaceOnUse" x1="150" y1="410" x2="360" y2="100"><stop offset="0" stop-color="#0ABAB5"/><stop offset=".55" stop-color="#3FE6DF"/><stop offset="1" stop-color="#D9FFFD"/></linearGradient>' +
+  '<mask id="m" maskUnits="userSpaceOnUse" x="-50" y="-50" width="612" height="612"><rect x="-50" y="-50" width="612" height="612" fill="white"/><ellipse cx="256" cy="256" rx="126" ry="68" transform="rotate(-14 256 256)" fill="black"/></mask>' +
+  '</defs>' +
+  '<circle cx="256" cy="256" r="256" fill="url(#b)"/>' +
+  '<line x1="162.7" y1="405.3" x2="349.3" y2="106.7" stroke="url(#r)" stroke-width="56" stroke-linecap="round" mask="url(#m)"/>' +
+  '<ellipse cx="256" cy="256" rx="126" ry="68" transform="rotate(-14 256 256)" fill="none" stroke="url(#r)" stroke-width="60"/>' +
+  '</svg>';
 
-  ctx.translate(cx, cy);
-  ctx.rotate((-14 * Math.PI) / 180);
-  ctx.strokeStyle = "#FFFFFF";
-  ctx.lineWidth = Math.max(2.5, r * 0.14);
-  ctx.beginPath();
-  ctx.ellipse(0, 0, r * 0.54, r * 0.28, 0, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.restore();
+export const HALO_LOGO_DATA_URI = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(HALO_LOGO_SVG)}`;
+
+let cachedLogoImg: HTMLImageElement | null = null;
+let cachedLogoPromise: Promise<HTMLImageElement | null> | null = null;
+
+/** Returns the already-loaded canonical HLO logo image if cached synchronously. */
+export function getCachedHaloLogoImage(): HTMLImageElement | null {
+  return cachedLogoImg;
+}
+
+/** Loads the canonical HLO SVG logo into an HTMLImageElement for crisp retina canvas drawing. */
+export function loadHaloLogoImage(): Promise<HTMLImageElement | null> {
+  if (cachedLogoImg) return Promise.resolve(cachedLogoImg);
+  if (typeof Image === "undefined") return Promise.resolve(null);
+  if (cachedLogoPromise) return cachedLogoPromise;
+
+  cachedLogoPromise = new Promise<HTMLImageElement | null>((resolve) => {
+    const img = new Image();
+    let settled = false;
+    const finish = (result: HTMLImageElement | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (result) cachedLogoImg = result;
+      else cachedLogoPromise = null;
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish(null), 1500);
+    img.onload = () => finish(img);
+    img.onerror = () => finish(null);
+    img.decoding = "sync";
+    img.src = HALO_LOGO_DATA_URI;
+    if (img.complete && img.naturalWidth > 0) {
+      finish(img);
+    }
+  });
+  return cachedLogoPromise;
 }
 
 function pillColors(tone: BetCardSpec["pillTone"]): { bg: string; fg: string } {
@@ -381,7 +413,11 @@ function pillColors(tone: BetCardSpec["pillTone"]): { bg: string; fg: string } {
 }
 
 /** Draws a retina-crisp 1200x675 daylight HLO Challenge or Result card onto a Canvas 2D context. */
-export function drawBetCard(ctx: CanvasRenderingContext2D, spec: BetCardSpec): void {
+export function drawBetCard(
+  ctx: CanvasRenderingContext2D,
+  spec: BetCardSpec,
+  logoImg: HTMLImageElement | null = cachedLogoImg,
+): void {
   const W = CARD_WIDTH;
   const H = CARD_HEIGHT;
   const sans = '"Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
@@ -410,16 +446,22 @@ export function drawBetCard(ctx: CanvasRenderingContext2D, spec: BetCardSpec): v
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  // Top Header: HLO wordmark + outcome pill
-  drawHaloMark(ctx, 88, 92, 22);
+  // Top Header: Canonical HLO project logo + wordmark + outcome pill
+  if (logoImg && typeof ctx.drawImage === "function") {
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    if ("imageSmoothingQuality" in ctx) ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(logoImg, 64, 68, 48, 48);
+    ctx.restore();
+  }
   ctx.fillStyle = "#0F172A";
   ctx.font = `800 30px ${sans}`;
   ctx.textBaseline = "middle";
-  ctx.fillText("HLO", 122, 93);
+  ctx.fillText("HLO", 124, 93);
 
   ctx.fillStyle = "#64748B";
   ctx.font = `600 18px ${sans}`;
-  ctx.fillText("·  Win the pot, or mine HLO.", 196, 94);
+  ctx.fillText("·  Win the pot, or mine HLO.", 198, 94);
 
   // Status Pill top-right
   const pc = pillColors(spec.pillTone);
@@ -544,15 +586,15 @@ export function drawBetCard(ctx: CanvasRenderingContext2D, spec: BetCardSpec): v
   ctx.textAlign = "left";
 }
 
-/** Renders the card to an offscreen 1200x675 HTML5 canvas and exports a crisp PNG Blob. */
+/** Renders the card to an offscreen 1200x675 HTML5 canvas (with real HLO logo) and exports a crisp PNG Blob. */
 export async function renderBetCardPng(input: CardRenderInput): Promise<{ blob: Blob; spec: BetCardSpec }> {
-  const spec = buildCardSpec(input);
+  const [spec, logoImg] = await Promise.all([Promise.resolve(buildCardSpec(input)), loadHaloLogoImage()]);
   const canvas = document.createElement("canvas");
   canvas.width = CARD_WIDTH;
   canvas.height = CARD_HEIGHT;
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("Canvas 2D context is not available in this browser.");
-  drawBetCard(ctx, spec);
+  drawBetCard(ctx, spec, logoImg);
 
   const blob = await new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((b) => {
@@ -561,6 +603,19 @@ export async function renderBetCardPng(input: CardRenderInput): Promise<{ blob: 
     }, "image/png");
   });
   return { blob, spec };
+}
+
+/** Best-effort clipboard copy of the PNG card without falling back to a file download. */
+export async function tryCopyBetCardToClipboard(input: CardRenderInput): Promise<boolean> {
+  const ClipboardItemCtor = (globalThis as unknown as { ClipboardItem?: new (items: Record<string, Blob>) => ClipboardItem }).ClipboardItem;
+  if (!navigator.clipboard?.write || !ClipboardItemCtor) return false;
+  try {
+    const { blob } = await renderBetCardPng(input);
+    await navigator.clipboard.write([new ClipboardItemCtor({ "image/png": blob })]);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Downloads a 1200x675 PNG card directly to the user's device. */

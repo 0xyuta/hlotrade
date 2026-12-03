@@ -166,6 +166,7 @@ export const LATEST_PATH = "latest.json";
 export const BETS_INDEX_PATH = "bets/index.json";
 export const epochPath = (e: number) => `epochs/${e}.json`;
 export const betFilePath = (betId: bigint | string) => `bets/${betId.toString()}.json`;
+export const betCardPath = (betId: bigint | string) => `bets/${betId.toString()}.png`;
 export const MAX_POPS = 10;
 
 /** Uniform 256-bucket shard (`users/00.json`..`users/ff.json`) derived from sha256(base58 pubkey). */
