@@ -151,11 +151,12 @@ export async function runSweepAndBuyback(args: {
       }
     }
 
-    // Split any wallet USDC held by builder.json: 10% admin -> treasury, 90% buyback -> worker
+    // Split accumulated wallet USDC held by builder.json above threshold (10% treasury, 90% worker buyback)
     const builderUsdcAta = await findAta(builderSigner.address, cfg.usdcMint);
     const walletUsdc = (await getAtaBalance(rpc, builderUsdcAta)) + (dryRun ? withdrawnMicroUsdc : 0n);
+    const builderSweepThreshold = sweepNow ? 1n : cfg.sweepMinMicroUsdc;
 
-    if (walletUsdc > 0n) {
+    if (walletUsdc >= builderSweepThreshold && walletUsdc > 0n) {
       const { admin, buyback } = splitBuilderUsdc10_90(walletUsdc);
       adminUsdcSent = admin;
       buybackUsdcRouted = buyback;
@@ -259,6 +260,7 @@ export async function runSweepAndBuyback(args: {
           payer: workerSigner.address,
           pool: cfg.raydiumPool!,
           inputMint: cfg.usdcMint,
+          outputMint: hloMint,
           userInputAta: workerUsdcAta,
           userOutputAta: workerHloAta,
           amountIn: workerUsdcBal,

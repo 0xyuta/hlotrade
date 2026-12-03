@@ -1,135 +1,176 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
-  applyCheckpoint,
+  applyEpochCheckpoint,
   encodePubkey,
   HLO,
   MAX_SUPPLY,
-  newCalcState,
+  modelAEpochBounds,
+  newEpochCalcState,
   POOL_RESERVE,
-  splitBuyback90_10,
   splitClaim90_10,
   type Addr,
-  type FeeRow,
+  type BetSettlementInput,
 } from "../src/index.js";
-import { seedsFor } from "./helpers/seeds.js";
+import { epochSeedFor } from "./helpers/seeds.js";
 
-const USERS: readonly Addr[] = [1, 2, 3].map((n) => encodePubkey(new Uint8Array(32).fill(n)));
-const ODDS = 3;
-const MINIMUM = { fromMinute: 5, units: 50n };
-const popBits = fc.array(fc.boolean(), { minLength: 30, maxLength: 30 });
-const popList = (bits: readonly boolean[]) => bits.flatMap((b, m) => (b ? [m] : []));
+const WALLETS: Addr[] = Array.from({ length: 8 }, (_, i) => {
+  const b = new Uint8Array(32);
+  b[0] = i + 1;
+  b[31] = 0x77;
+  return encodePubkey(b);
+});
 
-describe("Solana emission & supply-cap property invariants", () => {
-  it("quiet minutes + rolling pops conserve emitted HLO identically across arbitrary checkpoint splits", () => {
+describe("Model A Smooth + Losers-Only property invariants", () => {
+  it("preserves exact conservation, supply cap, net-deflationary bound, and winner/refund zero exclusion across random epochs", () => {
     fc.assert(
       fc.property(
-        fc.array(fc.tuple(fc.integer({ min: 0, max: 29 }), fc.integer({ min: 0, max: 2 }), fc.bigInt({ min: 1n, max: 10n ** 7n })), { maxLength: 20 }),
-        fc.array(fc.integer({ min: 0, max: 29 }), { maxLength: 6 }),
-        popBits,
-        fc.integer({ min: 0, max: 31 }),
-        (raw, cuts, bits, quietFrom) => {
-          const rows: FeeRow[] = raw.map(([minute, u, fee]) => ({ minute, user: USERS[u], fee }));
-          const pop = popList(bits);
-          const ends = [...new Set([...cuts, 29])].sort((a, b) => a - b);
-          const s = newCalcState(0, ODDS);
-          let from = 0;
-          let toTraders = 0n;
-          let popped = 0n;
-          let emitted = 0n;
-          let last;
-          for (const end of ends) {
-            last = applyCheckpoint(s, {
-              minimum: MINIMUM,
-              quietFrom,
-              throughMinute: end,
-              refBlock: 1n,
-              rows: rows.filter((r) => r.minute >= from && r.minute <= end),
-              seeds: seedsFor(from, end, { odds: ODDS, pop }),
-              burned: 0n,
-              refined: 0n,
-              claimed: new Map(),
-            });
-            toTraders += last.toTraders;
-            emitted += last.emitted;
-            popped += last.pops.reduce((a, p) => a + p.amount, 0n);
-            from = end + 1;
-          }
-          const traded = new Set(rows.map((r) => r.minute));
-          let want = 0n;
-          for (let m = 0; m < 30; m++) want += m >= quietFrom && !traded.has(m) ? HLO / 10n : (HLO * 11n) / 10n;
-          expect(emitted).toBe(want);
-          expect(toTraders + popped + last!.vault).toBe(want);
-          expect(last!.totalEntitled).toBe(toTraders + popped);
-        },
-      ),
-    );
-  });
-
-  it("5M SPL cap + 10% refining + 90% buyback burns never allow mint.supply > MAX_SUPPLY", () => {
-    fc.assert(
-      fc.property(
-        fc.bigInt({ min: 0n, max: 20n * HLO }), // headroom below cap
-        fc.bigInt({ min: 0n, max: 100n * HLO }), // buyback total
-        fc.array(fc.tuple(fc.integer({ min: 0, max: 14 }), fc.integer({ min: 0, max: 2 }), fc.bigInt({ min: 1n, max: 10n ** 6n })), { maxLength: 25 }),
-        (headroom, buybackAmt, raw) => {
-          const rows: FeeRow[] = raw.map(([minute, u, fee]) => ({ minute, user: USERS[u], fee }));
-          const s = newCalcState(0, ODDS);
-          const preEmitted = MAX_SUPPLY - POOL_RESERVE - headroom;
-          s.emitted = preEmitted;
-          let mintSupply = POOL_RESERVE + preEmitted;
-          let totalBurned = 0n;
+        fc.array(
+          fc.record({
+            priceMicroUsdc: fc.bigInt({ min: 1_000n, max: 5_000_000n }),
+            wantPop: fc.boolean(),
+            bets: fc.array(
+              fc.record({
+                refunded: fc.boolean(),
+                winningYes: fc.boolean(),
+                fee: fc.bigInt({ min: 20_000n, max: 50_000_000n }),
+                stakes: fc.array(
+                  fc.record({
+                    who: fc.integer({ min: 0, max: WALLETS.length - 1 }),
+                    yes: fc.boolean(),
+                    stake: fc.bigInt({ min: 1_000_000n, max: 20_000_000n }),
+                  }),
+                  { minLength: 2, maxLength: 6 },
+                ),
+              }),
+              { minLength: 0, maxLength: 4 },
+            ),
+          }),
+          { minLength: 1, maxLength: 10 },
+        ),
+        (epochs) => {
+          const state = newEpochCalcState({ epochLaunchTime: 1_700_000_000, epochSeconds: 300, odds: 60 });
+          let nextBetId = 1n;
           const claimed = new Map<Addr, bigint>();
+          let cumulativeRefined = 0n;
+          let burned = 0n;
 
-          const r1 = applyCheckpoint(s, {
-            minimum: MINIMUM,
-            quietFrom: 0,
-            throughMinute: 7,
-            refBlock: 10n,
-            rows: rows.filter((r) => r.minute <= 7),
-            seeds: seedsFor(0, 7, { odds: ODDS, pop: [3] }),
-            burned: 0n,
-            refined: 0n,
-            claimed,
-          });
+          for (let e = 0; e < epochs.length; e++) {
+            const spec = epochs[e];
+            const betInputs: BetSettlementInput[] = [];
+            const winnersOnlyInThisEpoch = new Set<Addr>();
+            const losersInThisEpoch = new Set<Addr>();
 
-          let refinedDelta = 0n;
-          const ent0 = r1.entitlements.get(USERS[0]) ?? 0n;
-          if (ent0 > 0n) {
-            const { paid, refined } = splitClaim90_10(ent0);
-            mintSupply += paid;
-            refinedDelta += refined;
-            claimed.set(USERS[0], ent0);
-          }
+            for (const b of spec.bets) {
+              // Deduplicate wallets within a single bet (matching programs/bets init PDA)
+              const dedup = new Map<Addr, { side: "yes" | "no"; stake: bigint }>();
+              for (const st of b.stakes) {
+                const u = WALLETS[st.who];
+                if (!dedup.has(u)) dedup.set(u, { side: st.yes ? "yes" : "no", stake: st.stake });
+              }
+              const positions = [...dedup.entries()].map(([user, p]) => ({ user, side: p.side, stake: p.stake }));
+              const hasYes = positions.some((p) => p.side === "yes");
+              const hasNo = positions.some((p) => p.side === "no");
 
-          const { burned } = splitBuyback90_10(buybackAmt);
-          const actualBurn = burned < mintSupply ? burned : 0n;
-          mintSupply -= actualBurn;
-          totalBurned += actualBurn;
+              const betId = nextBetId++;
+              if (b.refunded || !hasYes || !hasNo) {
+                betInputs.push({
+                  betId,
+                  epoch: e,
+                  outcome: "refunded",
+                  feeCollected: b.fee,
+                  positions,
+                });
+              } else {
+                const winningSide = b.winningYes ? "yes" : "no";
+                betInputs.push({
+                  betId,
+                  epoch: e,
+                  outcome: "settled",
+                  feeCollected: b.fee,
+                  winningSide,
+                  positions,
+                });
+                for (const p of positions) {
+                  if (p.side === winningSide) winnersOnlyInThisEpoch.add(p.user);
+                  else losersInThisEpoch.add(p.user);
+                }
+              }
+            }
 
-          const r2 = applyCheckpoint(s, {
-            minimum: MINIMUM,
-            quietFrom: 0,
-            throughMinute: 14,
-            refBlock: 20n,
-            rows: rows.filter((r) => r.minute > 7),
-            seeds: seedsFor(8, 14, { odds: ODDS, pop: [12] }),
-            burned: totalBurned,
-            refined: refinedDelta,
-            claimed,
-          });
+            const hasSettled = betInputs.some((b) => b.outcome === "settled");
+            const prevEntitled = new Map(state.earned);
+            const prevPoints = new Map(state.points);
 
-          for (const [u, ent] of r2.entitlements) {
-            const prev = claimed.get(u) ?? 0n;
-            if (ent > prev) {
-              const { paid } = splitClaim90_10(ent - prev);
-              mintSupply += paid;
-              claimed.set(u, ent);
+            // Simulate occasional claim -> refining delta
+            let refinedDelta = 0n;
+            if (e > 0) {
+              for (const [u, ent] of state.earned) {
+                const cl = claimed.get(u) ?? 0n;
+                if (ent > cl) {
+                  const { refined } = splitClaim90_10(ent - cl);
+                  claimed.set(u, ent);
+                  refinedDelta += refined;
+                  cumulativeRefined += refined;
+                  break;
+                }
+              }
+            }
+
+            const res = applyEpochCheckpoint(state, {
+              epoch: e,
+              refSlot: BigInt(1000 + e * 50),
+              bets: betInputs,
+              epochPriceMicroUsdc: spec.priceMicroUsdc,
+              seed: hasSettled ? epochSeedFor(e, 60, spec.wantPop, BigInt(1000 + e * 50)) : undefined,
+              burned,
+              refined: refinedDelta,
+              claimed,
+              minimum: { fromEpoch: 0, units: 0n },
+            });
+
+            // 1. Exact atomic-unit conservation
+            expect(res.toLosers + res.toVault).toBe(res.emitted);
+            expect(res.totalEntitled + res.vault + res.refiningCarry).toBe(state.emitted + cumulativeRefined);
+
+            // 2. On-chain programs/hlo bound never exceeded
+            expect(res.totalEntitled <= res.cumulativeEmissionCap + cumulativeRefined).toBe(true);
+            expect(POOL_RESERVE + res.totalEntitled - cumulativeRefined <= MAX_SUPPLY + burned).toBe(true);
+
+            // 3. Net-deflationary bound 0.55 * F < 0.81 * F on every active epoch
+            if (res.epochFeesMicroUsdc > 0n) {
+              const b = modelAEpochBounds(res.epochFeesMicroUsdc, spec.priceMicroUsdc);
+              expect(b.mintBound * b.effectivePriceMicroUsdc * 100n <= 55n * res.epochFeesMicroUsdc * HLO).toBe(true);
+              expect(b.mintBound * b.effectivePriceMicroUsdc * 100n < 81n * res.epochFeesMicroUsdc * HLO).toBe(true);
+            } else {
+              expect(res.emitted).toBe(0n);
+              expect(res.pop).toBeNull();
+            }
+
+            // 4. Pure winners in this epoch (who were not losers in any bet) gained 0 mined HLO and 0 points
+            if (!res.pop) {
+              for (const u of winnersOnlyInThisEpoch) {
+                if (!losersInThisEpoch.has(u)) {
+                  expect(res.points.get(u) ?? 0n).toBe(prevPoints.get(u) ?? 0n);
+                  const prevT = prevEntitled.get(u) ?? 0n;
+                  const minedAfter = res.totals.get(u)?.mined ?? 0n;
+                  // Total earned can only change via refining, never via mined HLO
+                  if (refinedDelta === 0n && state.refiningCarry === 0n) {
+                    expect(res.entitlements.get(u) ?? 0n).toBe(prevT);
+                  }
+                  if (prevT === 0n) expect(minedAfter).toBe(0n);
+                }
+              }
+            }
+
+            // 5. Per-user breakdown invariant: mined + fromVault + refined == earned
+            for (const [u, t] of res.totals) {
+              expect(t.mined + t.fromVault + t.refined).toBe(res.entitlements.get(u) ?? 0n);
             }
           }
-          expect(mintSupply <= MAX_SUPPLY).toBe(true);
         },
       ),
+      { numRuns: 75 },
     );
   });
 });

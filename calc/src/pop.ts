@@ -1,19 +1,27 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { hex32ToBytes, type Hash32 } from "./address.js";
+import { WEIGHT_SCALE } from "./units.js";
 
 export type SolanaCluster = "mainnet-beta" | "devnet" | "localnet";
 
-/** A minute's randomness: the first Solana slot at or after the minute's end, and its 32-byte blockhash (0x hex). */
+/** An active epoch's randomness: the first produced Solana slot at or after epoch end and its 32-byte blockhash. */
+export interface EpochSeed {
+  epoch: number;
+  slot: bigint;
+  hash: Hash32;
+}
+
+/** @deprecated Legacy alias retained for helper compatibility. */
 export interface Seed {
   minute: number;
-  block: bigint; // Solana slot
+  block: bigint;
   hash: Hash32;
 }
 
 const ODDS: Readonly<Record<SolanaCluster, number>> = {
-  "mainnet-beta": 60, // 1-in-60 minutes (~hourly) for the hackathon
-  devnet: 60,
-  localnet: 1, // deterministic every-minute pops for local tests
+  "mainnet-beta": 60, // 1-in-60 active epochs
+  devnet: 60, // 1-in-60 active epochs
+  localnet: 1, // deterministic every-active-epoch pop for local tests
 };
 
 export function popOdds(cluster: SolanaCluster): number {
@@ -22,19 +30,19 @@ export function popOdds(cluster: SolanaCluster): number {
   return o;
 }
 
-/** Minimum cumulative points (in 1e-6 USDC fee units) needed to share in a pop from `fromMinute` on. */
+/** Minimum cumulative loser points (in WEIGHT_SCALE-scaled micro-USDC units) needed to share in a pop. */
 export interface PopMinimum {
-  fromMinute: number;
+  fromEpoch: number;
   units: bigint;
 }
 
-// 0.10 USDC in builder fees (= $200 volume at 5 bps) on mainnet-beta; 0 on devnet/localnet.
-const MAINNET_POP_MIN = 100_000n;
+// 0.10 USDC in loser fee-weight on mainnet-beta; 0 on devnet/localnet so every tester shares in pops.
+const MAINNET_POP_MIN = 100_000n * WEIGHT_SCALE;
 
 const MINIMUMS: Readonly<Record<SolanaCluster, PopMinimum>> = {
-  "mainnet-beta": { fromMinute: 0, units: MAINNET_POP_MIN },
-  devnet: { fromMinute: 0, units: 0n },
-  localnet: { fromMinute: 0, units: 0n },
+  "mainnet-beta": { fromEpoch: 0, units: MAINNET_POP_MIN },
+  devnet: { fromEpoch: 0, units: 0n },
+  localnet: { fromEpoch: 0, units: 0n },
 };
 
 export function popMinimum(cluster: SolanaCluster): PopMinimum {
@@ -43,22 +51,10 @@ export function popMinimum(cluster: SolanaCluster): PopMinimum {
   return m;
 }
 
-export const minimumAt = (rule: PopMinimum, minute: number): bigint => (minute >= rule.fromMinute ? rule.units : 0n);
-
-/** From launch on Solana, a minute nobody trades mines 0 trader HLO (vault still gains 0.1 HLO). */
-const QUIET_FROM: Readonly<Record<SolanaCluster, number | null>> = {
-  "mainnet-beta": 0,
-  devnet: 0,
-  localnet: 0,
-};
-
-export function quietMinuteFrom(cluster: SolanaCluster): number | null {
-  if (!Object.hasOwn(QUIET_FROM, cluster)) throw new Error(`no quiet-minute rule for cluster ${cluster}`);
-  return QUIET_FROM[cluster];
-}
+export const minimumAt = (rule: PopMinimum, epoch: number): bigint => (epoch >= rule.fromEpoch ? rule.units : 0n);
 
 function u64LeBytes(n: number): Uint8Array {
-  if (!Number.isSafeInteger(n) || n < 0) throw new Error(`bad minute ${n}`);
+  if (!Number.isSafeInteger(n) || n < 0) throw new Error(`bad epoch ${n}`);
   const buf = new Uint8Array(8);
   let x = BigInt(n);
   for (let i = 0; i < 8; i++) {
@@ -74,13 +70,13 @@ function bytesToBigIntBE(bytes: Uint8Array): bigint {
   return out;
 }
 
-/** Minute m pops iff uint256_be(sha256(hash_32bytes || minute_u64_le)) % odds == 0. */
-export function popsAt(hash: Hash32, minute: number, odds: number): boolean {
+/** Active epoch `epoch` pops iff uint256_be(sha256(hash_32bytes || epoch_u64_le)) % odds == 0. */
+export function popsAt(hash: Hash32, epoch: number, odds: number): boolean {
   if (!Number.isSafeInteger(odds) || odds < 1) throw new Error(`bad odds ${odds}`);
   const h = hex32ToBytes(hash);
-  const m = u64LeBytes(minute);
+  const e = u64LeBytes(epoch);
   const preimage = new Uint8Array(40);
   preimage.set(h, 0);
-  preimage.set(m, 32);
+  preimage.set(e, 32);
   return bytesToBigIntBE(sha256(preimage)) % BigInt(odds) === 0n;
 }

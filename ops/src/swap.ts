@@ -2,6 +2,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import {
   AccountRole,
   address,
+  createSolanaRpc,
   getProgramDerivedAddress,
   type Address,
   type Instruction,
@@ -11,6 +12,7 @@ import { concatBytes, TOKEN_PROGRAM_ID, u64Le } from "./hlo-program.js";
 export const RAYDIUM_CPMM_PROGRAM_ID = address("CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C");
 export const RAYDIUM_SWAP_BASE_INPUT_DISC = sha256(new TextEncoder().encode("global:swap_base_input")).slice(0, 8);
 const FEE_DENOM = 1_000_000n;
+const HLO_SCALE = 1_000_000_000n; // 10^9 HLO atomic units
 
 export interface RaydiumPoolConfig {
   /** Defaults to mainnet Raydium CPMM; set to CPMDWBwJDtYax9qW7AyRuVC19Cc4L4Vcy4n2BHAbHkCW on Devnet. */
@@ -36,6 +38,86 @@ export interface SwapQuoteResult {
   slippageBps: number;
   /** Raw Jupiter quote JSON when venue === "jupiter". */
   jupiterQuote?: unknown;
+}
+
+/**
+ * Dynamically maps a Raydium CPMM pool's `(token0, token1)` to `(usdcVault, hloVault)`
+ * by comparing mint pubkeys — NEVER hardcoding `token0 = HLO`.
+ */
+export function resolvePoolVaults(
+  pool: RaydiumPoolConfig,
+  usdcMint: Address,
+  hloMint: Address,
+): { usdcVault: Address; hloVault: Address; hloIsToken0: boolean } {
+  if (pool.token0Mint === hloMint && pool.token1Mint === usdcMint) {
+    return { usdcVault: pool.token1Vault, hloVault: pool.token0Vault, hloIsToken0: true };
+  }
+  if (pool.token0Mint === usdcMint && pool.token1Mint === hloMint) {
+    return { usdcVault: pool.token0Vault, hloVault: pool.token1Vault, hloIsToken0: false };
+  }
+  throw new Error(
+    `Raydium pool mints (${pool.token0Mint}, ${pool.token1Mint}) do not match (USDC=${usdcMint}, HLO=${hloMint})`,
+  );
+}
+
+/**
+ * Resolves `(inputVault, outputVault, outputMint)` dynamically for any swap direction on the pool,
+ * strictly validating BOTH `inputMint` and `outputMint`.
+ */
+export function resolveSwapVaults(
+  pool: RaydiumPoolConfig,
+  inputMint: Address,
+  outputMint: Address,
+): { inputVault: Address; outputVault: Address; zeroForOne: boolean } {
+  if (inputMint === pool.token0Mint && outputMint === pool.token1Mint) {
+    return { inputVault: pool.token0Vault, outputVault: pool.token1Vault, zeroForOne: true };
+  }
+  if (inputMint === pool.token1Mint && outputMint === pool.token0Mint) {
+    return { inputVault: pool.token1Vault, outputVault: pool.token0Vault, zeroForOne: false };
+  }
+  throw new Error(
+    `Swap pair (${inputMint} -> ${outputMint}) does not match Raydium pool (${pool.token0Mint}, ${pool.token1Mint})`,
+  );
+}
+
+/**
+ * Computes exact spot price of 1.0 HLO in micro-USDC (6 decimals) from pool vault reserves:
+ *   price_micro_usdc = floor(usdcReserve * 10^9 / hloReserve)
+ * Example: 500 USDC (500_000_000) / 10,000 HLO (10_000_000_000_000) = 50_000 ($0.05).
+ */
+export function computeHloSpotPriceMicroUsdc(args: {
+  usdcReserve: bigint;
+  hloReserve: bigint;
+}): bigint {
+  if (args.usdcReserve <= 0n || args.hloReserve <= 0n) {
+    throw new Error(`empty Raydium pool reserves (usdc=${args.usdcReserve}, hlo=${args.hloReserve})`);
+  }
+  const price = (args.usdcReserve * HLO_SCALE) / args.hloReserve;
+  if (price <= 0n) throw new Error("computed HLO spot price rounded to zero");
+  return price;
+}
+
+/** Reads live Raydium CPMM vault reserves dynamically by mint and returns exact HLO price in micro-USDC. */
+export async function fetchRaydiumHloPriceMicroUsdc(args: {
+  rpc: ReturnType<typeof createSolanaRpc>;
+  pool: RaydiumPoolConfig;
+  usdcMint: Address;
+  hloMint: Address;
+}): Promise<{
+  priceMicroUsdc: bigint;
+  usdcReserve: bigint;
+  hloReserve: bigint;
+  hloIsToken0: boolean;
+}> {
+  const { usdcVault, hloVault, hloIsToken0 } = resolvePoolVaults(args.pool, args.usdcMint, args.hloMint);
+  const [usdcRes, hloRes] = await Promise.all([
+    args.rpc.getTokenAccountBalance(usdcVault, { commitment: "confirmed" }).send(),
+    args.rpc.getTokenAccountBalance(hloVault, { commitment: "confirmed" }).send(),
+  ]);
+  const usdcReserve = BigInt(usdcRes.value.amount);
+  const hloReserve = BigInt(hloRes.value.amount);
+  const priceMicroUsdc = computeHloSpotPriceMicroUsdc({ usdcReserve, hloReserve });
+  return { priceMicroUsdc, usdcReserve, hloReserve, hloIsToken0 };
 }
 
 export function applySlippageMinOut(expectedOut: bigint, slippageBps: number): bigint {
@@ -81,12 +163,13 @@ export async function findRaydiumCpmmAuthority(programId: Address = RAYDIUM_CPMM
 
 /**
  * Builds the 13-account Raydium CPMM `swap_base_input` instruction directly in `@solana/kit`
- * with strict `minimumAmountOut` slippage enforcement.
+ * resolving input/output vaults dynamically by mint and strictly enforcing `minimumAmountOut`.
  */
 export async function buildRaydiumCpmmSwapIx(args: {
   payer: Address;
   pool: RaydiumPoolConfig;
   inputMint: Address;
+  outputMint?: Address;
   userInputAta: Address;
   userOutputAta: Address;
   amountIn: bigint;
@@ -96,14 +179,16 @@ export async function buildRaydiumCpmmSwapIx(args: {
   if (args.amountIn <= 0n || args.minOut <= 0n) {
     throw new Error("Raydium swap requires positive amountIn and minOut");
   }
-  const zeroForOne = args.inputMint === args.pool.token0Mint;
-  if (!zeroForOne && args.inputMint !== args.pool.token1Mint) {
-    throw new Error(`inputMint ${args.inputMint} does not match Raydium pool mints`);
-  }
-
-  const inputVault = zeroForOne ? args.pool.token0Vault : args.pool.token1Vault;
-  const outputVault = zeroForOne ? args.pool.token1Vault : args.pool.token0Vault;
-  const outputMint = zeroForOne ? args.pool.token1Mint : args.pool.token0Mint;
+  const outputMint =
+    args.outputMint ??
+    (args.inputMint === args.pool.token0Mint
+      ? args.pool.token1Mint
+      : args.inputMint === args.pool.token1Mint
+        ? args.pool.token0Mint
+        : (() => {
+            throw new Error(`inputMint ${args.inputMint} does not match Raydium pool mints`);
+          })());
+  const { inputVault, outputVault } = resolveSwapVaults(args.pool, args.inputMint, outputMint);
   const programId = args.programId ?? args.pool.programId ?? RAYDIUM_CPMM_PROGRAM_ID;
   const authority = await findRaydiumCpmmAuthority(programId);
 
@@ -168,7 +253,6 @@ export async function quoteJupiter(args: {
   const expectedOut = BigInt(body.outAmount);
   const jupMinOut = BigInt(body.otherAmountThreshold);
   const strictMinOut = applySlippageMinOut(expectedOut, args.slippageBps);
-  // Enforce the tighter of Jupiter's threshold and our own slippage floor
   const minOut = jupMinOut >= strictMinOut ? jupMinOut : strictMinOut;
   if (jupMinOut < strictMinOut) {
     throw new Error(`Jupiter otherAmountThreshold ${jupMinOut} violates slippage floor ${strictMinOut}`);
@@ -220,7 +304,7 @@ export async function buildJupiterSwapTx(args: {
 
 /**
  * Quotes USDC -> HLO via Jupiter (`api.jup.ag`) first, automatically falling back to direct
- * Raydium CPMM constant-product reserves when Jupiter does not route a small pool.
+ * dynamic-vault Raydium CPMM constant-product reserves when Jupiter does not route a small pool.
  */
 export async function quoteBuybackWithFallback(args: {
   jupiterApiUrl?: string;
@@ -254,9 +338,7 @@ export async function quoteBuybackWithFallback(args: {
     throw new Error(`Jupiter quote failed and no Raydium CPMM fallback configured: ${String(jupErr)}`);
   }
 
-  const zeroForOne = args.inputMint === args.raydiumPool.token0Mint;
-  const inputVault = zeroForOne ? args.raydiumPool.token0Vault : args.raydiumPool.token1Vault;
-  const outputVault = zeroForOne ? args.raydiumPool.token1Vault : args.raydiumPool.token0Vault;
+  const { inputVault, outputVault } = resolveSwapVaults(args.raydiumPool, args.inputMint, args.outputMint);
   const [inputReserve, outputReserve] = await Promise.all([
     args.getTokenBalance(inputVault),
     args.getTokenBalance(outputVault),

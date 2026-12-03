@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import type { SolanaCluster } from "@hlo/calc";
 import { address, createKeyPairSignerFromBytes, type Address, type KeyPairSigner } from "@solana/kit";
+import { DEFAULT_BETS_PROGRAM_ID } from "./bets-program.js";
 import { DEFAULT_HLO_PROGRAM_ID, USDC_MINT_MAINNET } from "./hlo-program.js";
 import type { R2Creds } from "./r2.js";
 import type { RaydiumPoolConfig } from "./swap.js";
@@ -17,6 +18,7 @@ export interface Config {
   rpcUrl: string;
   wsUrl: string;
   programId: Address;
+  betsProgramId: Address;
   usdcMint: Address;
   phoenixApiUrl: string;
   builderAuthority: Address;
@@ -33,6 +35,8 @@ export interface Config {
   sweepMinMicroUsdc: bigint;
   minBuyMicroUsdc: bigint;
   pollIntervalMs: number;
+  priceSampleIntervalMs: number;
+  maxCatchupEpochsPerTick: number;
   sweepIntervalMs: number;
   priorityMicroLamports: bigint;
   alertEnv: Record<string, string | undefined>;
@@ -145,6 +149,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   if (!rpcUrl) throw new Error("SOLANA_RPC_URL is required");
   const wsUrl = env.SOLANA_WS_URL?.trim() || deriveWsUrl(rpcUrl);
   const programId = address(env.HLO_PROGRAM_ID?.trim() || DEFAULT_HLO_PROGRAM_ID);
+  const betsProgramId = address(env.BETS_PROGRAM_ID?.trim() || DEFAULT_BETS_PROGRAM_ID);
   const usdcMint = address(env.USDC_MINT?.trim() || USDC_MINT_MAINNET);
   const builderAuthorityRaw = env.BUILDER_AUTHORITY?.trim();
   const treasuryRaw = env.TREASURY_ADDRESS?.trim();
@@ -153,7 +158,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   if (!treasuryRaw) throw new Error("TREASURY_ADDRESS is required");
   if (!workerKeypairRaw) throw new Error("WORKER_KEYPAIR_PATH is required");
 
-  const defaultStateDir = `~/.hlo-solana/state/${cluster}-${programId}`;
+  const defaultStateDir = `~/.hlo-solana/state/${cluster}-bets`;
   const stateDir = expandHome(env.STATE_DIR?.trim() || defaultStateDir);
 
   const slippageBps = Number(env.SLIPPAGE_BPS?.trim() || "100");
@@ -161,11 +166,14 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     throw new Error(`SLIPPAGE_BPS must be 1..5000, got ${slippageBps}`);
   }
 
+  const defaultPriceInterval = cluster === "mainnet-beta" ? "300000" : "60000";
+
   return {
     cluster,
     rpcUrl,
     wsUrl,
     programId,
+    betsProgramId,
     usdcMint,
     phoenixApiUrl: env.PHOENIX_API_URL?.trim() || "https://perp-api.phoenix.trade",
     builderAuthority: address(builderAuthorityRaw),
@@ -186,10 +194,12 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     jupiterApiKey: env.JUPITER_API_KEY?.trim() || undefined,
     raydiumPool: parseRaydiumPool(env),
     slippageBps,
-    sweepMinMicroUsdc: usdToMicroUsdc(env.SWEEP_MIN_USD, 5), // strictly > Phoenix 0.50 USDC withdraw fee
+    sweepMinMicroUsdc: usdToMicroUsdc(env.SWEEP_MIN_USD, 5),
     minBuyMicroUsdc: usdToMicroUsdc(env.MIN_BUY_USD, 1),
-    pollIntervalMs: Number(env.POLL_INTERVAL_MS?.trim() || "15000"),
-    sweepIntervalMs: Number(env.SWEEP_INTERVAL_MS?.trim() || "600000"),
+    pollIntervalMs: Number(env.POLL_INTERVAL_MS?.trim() || "10000"),
+    priceSampleIntervalMs: Number(env.PRICE_SAMPLE_INTERVAL_MS?.trim() || defaultPriceInterval),
+    maxCatchupEpochsPerTick: Math.max(1, Number(env.MAX_CATCHUP_EPOCHS_PER_TICK?.trim() || "8")),
+    sweepIntervalMs: Number(env.SWEEP_INTERVAL_MS?.trim() || "3600000"),
     priorityMicroLamports: BigInt(env.PRIORITY_MICROLAMPORTS?.trim() || "10000"),
     alertEnv: {
       ALERT_WEBHOOK_URL: env.ALERT_WEBHOOK_URL,

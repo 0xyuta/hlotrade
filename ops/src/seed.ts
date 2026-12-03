@@ -1,4 +1,4 @@
-import { blockhashToHex, MINUTE, popsAt, type Hash32, type Seed } from "@hlo/calc";
+import { blockhashToHex, MINUTE, popsAt, type EpochSeed, type Hash32, type Seed } from "@hlo/calc";
 
 export interface BlockMeta {
   slot: bigint;
@@ -14,11 +14,8 @@ export interface SeedRpc {
   getBlockTime?(slot: bigint): Promise<number | null>;
 }
 
-/**
- * Adapts a `@solana/kit` RPC client to `SeedRpc` using `transactionDetails: "none"` and
- * `rewards: false` to minimize RPC credit usage (Guardrail #3).
- */
-async function withRateLimitRetry<T>(fn: () => Promise<T>): Promise<T> {
+/** Retries transient public-RPC HTTP 429 rate-limit responses with exponential backoff. */
+export async function withRateLimitRetry<T>(fn: () => Promise<T>): Promise<T> {
   let delay = 1_500;
   for (let attempt = 0; attempt < 6; attempt++) {
     try {
@@ -39,6 +36,10 @@ async function withRateLimitRetry<T>(fn: () => Promise<T>): Promise<T> {
   return fn();
 }
 
+/**
+ * Adapts a `@solana/kit` RPC client to `SeedRpc` using `transactionDetails: "none"` and
+ * `rewards: false` to minimize RPC credit usage.
+ */
 export function makeSolanaSeedRpc(rpc: {
   getSlot(opts?: { commitment?: "confirmed" | "finalized" }): { send(): Promise<bigint> };
   getBlock(
@@ -58,7 +59,7 @@ export function makeSolanaSeedRpc(rpc: {
   getBlockTime?(slot: bigint): { send(): Promise<bigint | number | null> };
 }): SeedRpc {
   return {
-    getSlot: () => rpc.getSlot({ commitment: "confirmed" }).send(),
+    getSlot: () => withRateLimitRetry(() => rpc.getSlot({ commitment: "confirmed" }).send()),
     async getBlockMeta(slot: bigint): Promise<BlockMeta | null> {
       try {
         const b = await withRateLimitRetry(() =>
@@ -78,8 +79,8 @@ export function makeSolanaSeedRpc(rpc: {
           blockhash: b.blockhash,
         };
       } catch (e: unknown) {
-        // Skipped slot (-32007) or unavailable slot (-32009) -> return null cleanly
-        const code = (e as { context?: { __code?: number }; code?: number })?.context?.__code ?? (e as { code?: number })?.code;
+        const code =
+          (e as { context?: { __code?: number }; code?: number })?.context?.__code ?? (e as { code?: number })?.code;
         if (code === -32007 || code === -32009 || /skipped|missing/i.test(String(e))) {
           return null;
         }
@@ -99,7 +100,9 @@ export function makeSolanaSeedRpc(rpc: {
               const t = await withRateLimitRetry(() => rpc.getBlockTime!(slot).send());
               return t === null ? null : Number(t);
             } catch (e: unknown) {
-              const code = (e as { context?: { __code?: number }; code?: number })?.context?.__code ?? (e as { code?: number })?.code;
+              const code =
+                (e as { context?: { __code?: number }; code?: number })?.context?.__code ??
+                (e as { code?: number })?.code;
               if (code === -32007 || code === -32009 || /skipped|missing|not available/i.test(String(e))) {
                 return null;
               }
@@ -166,7 +169,7 @@ async function nextProducedTime(
 /**
  * Finds the first produced Solana block at or after `targetTime` via binary search in `[lo, hi]`,
  * using lightweight `getBlockTime` probes when available and calling `getBlock` ONLY ONCE on the
- * winning slot (dramatically reducing RPC credit usage on public RPCs).
+ * winning slot (`transactionDetails: "none"`, `rewards: false`).
  */
 async function firstBlockAtOrAfter(
   rpc: SeedRpc,
@@ -201,7 +204,6 @@ async function firstBlockAtOrAfter(
     return resolveFinalBlock(loHit.slot);
   }
 
-  // Narrow search window using Solana's ~0.4s slot cadence when catching up across many minutes
   if (loHit && hi - lo > 300n) {
     const dt = targetTime - loHit.blockTime;
     if (dt > 0) {
@@ -234,11 +236,38 @@ async function firstBlockAtOrAfter(
     }
   }
 
-  if (bestSlot === null) throw new Error(`no Solana seed block found for target ${targetTime} in [${loSlot}, ${hiSlot}]`);
+  if (bestSlot === null) {
+    throw new Error(`no Solana seed block found for target ${targetTime} in [${loSlot}, ${hiSlot}]`);
+  }
   return resolveFinalBlock(bestSlot);
 }
 
-/** Finds a deterministic non-popping placeholder hash for empty pre-activity catch-up minutes (0 points). */
+/**
+ * Resolves the deterministic Solana seed blockhash for a SINGLE active epoch (`fees > 0`):
+ * the first produced block at or after `epochLaunchTime + (epoch + 1) * epochSeconds`.
+ * Never called on quiet 0-fee epochs!
+ */
+export async function fetchActiveEpochSeed(
+  rpc: SeedRpc,
+  args: {
+    epochLaunchTime: number;
+    epochSeconds: number;
+    epoch: number;
+    startSlot: bigint;
+    refSlot: bigint;
+  },
+): Promise<EpochSeed> {
+  const targetTime = args.epochLaunchTime + (args.epoch + 1) * args.epochSeconds;
+  const cache = new Map<bigint, BlockMeta>();
+  const timeCache = new Map<bigint, { slot: bigint; blockTime: number }>();
+  const block = await firstBlockAtOrAfter(rpc, args.startSlot, args.refSlot, targetTime, cache, timeCache);
+  return {
+    epoch: args.epoch,
+    slot: block.slot,
+    hash: blockhashToHex(block.blockhash),
+  };
+}
+
 function quietNonPoppingHash(minute: number, odds: number): Hash32 {
   for (let i = 1; i <= 255; i++) {
     const h = `0x${i.toString(16).padStart(64, "0")}` as Hash32;
@@ -247,12 +276,7 @@ function quietNonPoppingHash(minute: number, odds: number): Hash32 {
   return `0x${"0".repeat(63)}1` as Hash32;
 }
 
-/**
- * Resolves deterministic minute seed blockhashes for minutes `[fromMinute..throughMinute]`.
- * Each minute's seed is the first produced Solana block with `blockTime >= launchTime + (m + 1) * 60`.
- * When `skipQuietBeforeMinute` is set (zero points held before the first trade), skips redundant
- * `getBlock` RPC calls for empty pre-activity catch-up minutes to avoid public RPC rate limits.
- */
+/** @deprecated Legacy minute-seed helper retained for existing unit tests. */
 export async function fetchMinuteSeeds(
   rpc: SeedRpc,
   args: {
@@ -275,7 +299,6 @@ export async function fetchMinuteSeeds(
 
   let cursorSlot = args.startSlot;
   if (activeStart > args.fromMinute) {
-    // Anchor empty pre-activity minutes just before the first active minute's real block
     const firstActiveBlock = await firstBlockAtOrAfter(
       rpc,
       args.startSlot,
@@ -286,26 +309,14 @@ export async function fetchMinuteSeeds(
     );
     const anchorSlot = firstActiveBlock.slot > 0n ? firstActiveBlock.slot - 1n : 0n;
     for (let m = args.fromMinute; m < activeStart; m++) {
-      seeds.push({
-        minute: m,
-        block: anchorSlot,
-        hash: quietNonPoppingHash(m, args.odds ?? 60),
-      });
+      seeds.push({ minute: m, block: anchorSlot, hash: quietNonPoppingHash(m, args.odds ?? 60) });
     }
-    seeds.push({
-      minute: activeStart,
-      block: firstActiveBlock.slot,
-      hash: blockhashToHex(firstActiveBlock.blockhash),
-    });
+    seeds.push({ minute: activeStart, block: firstActiveBlock.slot, hash: blockhashToHex(firstActiveBlock.blockhash) });
     cursorSlot = firstActiveBlock.slot;
     for (let m = activeStart + 1; m <= args.throughMinute; m++) {
       const targetTime = args.launchTime + (m + 1) * MINUTE;
       const block = await firstBlockAtOrAfter(rpc, cursorSlot, args.refSlot, targetTime, cache, timeCache);
-      seeds.push({
-        minute: m,
-        block: block.slot,
-        hash: blockhashToHex(block.blockhash),
-      });
+      seeds.push({ minute: m, block: block.slot, hash: blockhashToHex(block.blockhash) });
       cursorSlot = block.slot;
     }
     return seeds;
@@ -314,13 +325,8 @@ export async function fetchMinuteSeeds(
   for (let m = args.fromMinute; m <= args.throughMinute; m++) {
     const targetTime = args.launchTime + (m + 1) * MINUTE;
     const block = await firstBlockAtOrAfter(rpc, cursorSlot, args.refSlot, targetTime, cache, timeCache);
-    seeds.push({
-      minute: m,
-      block: block.slot,
-      hash: blockhashToHex(block.blockhash),
-    });
+    seeds.push({ minute: m, block: block.slot, hash: blockhashToHex(block.blockhash) });
     cursorSlot = block.slot;
   }
-
   return seeds;
 }

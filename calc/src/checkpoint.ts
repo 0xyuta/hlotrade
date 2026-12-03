@@ -1,87 +1,144 @@
 import type { Addr } from "./address.js";
-import { minimumAt, popsAt, type PopMinimum, type Seed } from "./pop.js";
-import { feesByMinute, type FeeRow } from "./table.js";
-import { MAX_SUPPLY, POOL_RESERVE, TRADER_PER_MINUTE, VAULT_PER_MINUTE } from "./units.js";
+import { computeEpochLoserWeights, type BetSettlementInput, type LoserWeightRow } from "./bets.js";
+import { minimumAt, popsAt, type EpochSeed, type PopMinimum } from "./pop.js";
+import {
+  DEFAULT_EPOCH_SECONDS,
+  DEFAULT_P_MIN_MICRO_USDC,
+  MAX_EPOCH_EMISSION,
+  MAX_SUPPLY,
+  MIN_EPOCH_SECONDS,
+  modelAEpochBounds,
+  nextCumulativeEmissionCap,
+  POOL_RESERVE,
+  WEIGHT_SCALE,
+} from "./units.js";
 
-/** Display breakdown per user (not in the leaf). Invariant: mined + fromVault + refined == earned. */
+/** Display breakdown per user (not in the Merkle leaf). Invariant: mined + fromVault + refined == earned. */
 export interface UserTotals {
-  fees: bigint; // 1e-6 USDC paid in checkpointed minutes
+  /** Cumulative loser fee-weight in micro-USDC (approximate display value; exact weight is scaled by WEIGHT_SCALE). */
+  fees: bigint;
   mined: bigint;
-  fromVault: bigint; // shares of vault pops
+  fromVault: bigint;
   refined: bigint;
 }
 
-export interface CalcState {
-  launchTime: number;
-  odds: number; // each minute the vault pops with a 1-in-odds chance
-  nextMinute: number; // first minute not yet in a checkpoint
-  refBlock: bigint; // the last checkpoint's refSlot (0n before the first)
-  emitted: bigint; // all minute emission so far (trader parts + vault parts), for the supply room
-  vault: bigint; // HLO in the vault now (what the last pop kept, plus everything since)
-  points: Map<Addr, bigint>; // points since the last pop, in fee units (1e-6 USDC)
+export interface EpochCalcState {
+  epochLaunchTime: number;
+  epochSeconds: number;
+  eMax: bigint;
+  pMinMicroUsdc: bigint;
+  odds: number;
+  nextEpoch: number; // strictly 0, 1, 2, ...
+  refSlot: bigint;
+  emitted: bigint; // cumulative newly emitted HLO (losers + vault)
+  cumulativeEmissionCap: bigint; // matches GlobalConfig.cumulative_emission_cap
+  vault: bigint; // HLO currently sitting in the rolling vault
+  points: Map<Addr, bigint>; // scaled loser points since last pop (WEIGHT_SCALE * micro-USDC)
   pointsTotal: bigint;
   earned: Map<Addr, bigint>; // cumulative entitlement E(u)
   totals: Map<Addr, UserTotals>;
   refiningCarry: bigint;
 }
 
-export interface CheckpointInput {
-  throughMinute: number;
-  refBlock: bigint; // Solana reference slot
-  rows: readonly FeeRow[]; // counted fees of minutes nextMinute..throughMinute
-  /** One seed per minute nextMinute..throughMinute, in order. */
-  seeds: readonly Seed[];
-  burned: bigint; // GlobalConfig.total_burned at refBlock
-  refined: bigint; // Δ GlobalConfig.total_refined in (previous refBlock, refBlock]
-  claimed: ReadonlyMap<Addr, bigint>; // UserClaim.claimed at refBlock
-  minimum: PopMinimum; // minimum points to share in a pop
-  quietFrom: number | null; // from this minute on, a minute nobody trades mines 0 trader HLO
+export interface EpochCheckpointInput {
+  epoch: number;
+  refSlot: bigint;
+  /** Settled and/or refunded bets closing in `epoch` (refunded bets earn strictly 0). */
+  bets: readonly BetSettlementInput[];
+  /** Epoch median HLO price in micro-USDC (clamped >= pMinMicroUsdc). */
+  epochPriceMicroUsdc: bigint;
+  /**
+   * Required ONLY on active epochs (settled bet fees > 0).
+   * Quiet 0-fee epochs skip seed resolution completely, emit 0 HLO, and never roll the vault.
+   */
+  seed?: EpochSeed;
+  /** On-chain GlobalConfig.total_burned at refSlot. */
+  burned: bigint;
+  /** Delta GlobalConfig.total_refined since previous checkpoint. */
+  refined: bigint;
+  /** On-chain UserClaim.claimed map at refSlot. */
+  claimed: ReadonlyMap<Addr, bigint>;
+  minimum: PopMinimum;
 }
 
-/** One pop of the vault. */
-export interface VaultPop {
-  minute: number;
-  block: bigint; // the minute's seed slot
-  amount: bigint; // what holders of points got (at most 90% of the vault)
-  kept: bigint; // what stayed in the vault: the 10% plus rounding dust, or all of it when nobody had the minimum
-  recipients: number; // holders whose share was above 0
-  pointsTotal: bigint; // the points it was shared by: those of the wallets at the minimum
+export interface EpochVaultPop {
+  epoch: number;
+  slot: bigint;
+  amount: bigint;
+  kept: bigint;
+  recipients: number;
+  pointsTotal: bigint;
 }
 
-export interface CheckpointResult {
-  throughMinute: number;
-  refBlock: bigint;
-  emitted: bigint; // this checkpoint's minute emission
-  toTraders: bigint;
+export interface EpochCheckpointResult {
+  epoch: number;
+  refSlot: bigint;
+  /** Total settled bet fees F in micro-USDC (strictly excludes refunded bets). */
+  epochFeesMicroUsdc: bigint;
+  /** Effective HLO price max(epochPriceMicroUsdc, pMinMicroUsdc). */
+  effectivePriceMicroUsdc: bigint;
+  eBound: bigint;
+  vaultBound: bigint;
+  mintBound: bigint;
+  cumulativeEmissionCap: bigint;
+  emitted: bigint;
+  toLosers: bigint;
   toVault: bigint;
-  fees: bigint;
-  pops: VaultPop[]; // oldest first
+  roundingDustToVault: bigint;
+  settledBetCount: number;
+  refundedBetCount: number;
+  rows: LoserWeightRow[];
+  pop: EpochVaultPop | null;
   refiningPool: bigint;
   refiningShared: bigint;
   refiningCarry: bigint;
   vault: bigint;
-  points: Map<Addr, bigint>; // copy
+  points: Map<Addr, bigint>;
   pointsTotal: bigint;
-  sharePoints: bigint; // points that would share in a pop in the next minute
+  sharePoints: bigint;
   totalEntitled: bigint;
-  entitlements: Map<Addr, bigint>; // E(u) > 0
-  totals: Map<Addr, UserTotals>; // copy
+  entitlements: Map<Addr, bigint>;
+  totals: Map<Addr, UserTotals>;
 }
 
 const HASH_RE = /^0x[0-9a-f]{64}$/;
 
 const checkOdds = (odds: unknown): number => {
-  if (typeof odds !== "number" || !Number.isSafeInteger(odds) || odds < 1) throw new Error(`pop odds ${odds} is not a positive integer`);
+  if (typeof odds !== "number" || !Number.isSafeInteger(odds) || odds < 1) {
+    throw new Error(`pop odds ${odds} is not a positive integer`);
+  }
   return odds;
 };
 
-export function newCalcState(launchTime: number, odds: number): CalcState {
+export function newEpochCalcState(args: {
+  epochLaunchTime: number;
+  epochSeconds?: number;
+  eMax?: bigint;
+  pMinMicroUsdc?: bigint;
+  odds: number;
+}): EpochCalcState {
+  const epochSeconds = args.epochSeconds ?? DEFAULT_EPOCH_SECONDS;
+  const eMax = args.eMax ?? MAX_EPOCH_EMISSION;
+  const pMinMicroUsdc = args.pMinMicroUsdc ?? DEFAULT_P_MIN_MICRO_USDC;
+  if (!Number.isSafeInteger(args.epochLaunchTime) || args.epochLaunchTime <= 0) {
+    throw new Error(`invalid epochLaunchTime ${args.epochLaunchTime}`);
+  }
+  if (!Number.isSafeInteger(epochSeconds) || epochSeconds < MIN_EPOCH_SECONDS) {
+    throw new Error(`invalid epochSeconds ${epochSeconds}`);
+  }
+  if (eMax <= 0n || eMax > MAX_EPOCH_EMISSION) throw new Error(`invalid eMax ${eMax}`);
+  if (pMinMicroUsdc <= 0n) throw new Error(`invalid pMinMicroUsdc ${pMinMicroUsdc}`);
+
   return {
-    launchTime,
-    odds: checkOdds(odds),
-    nextMinute: 0,
-    refBlock: 0n,
+    epochLaunchTime: args.epochLaunchTime,
+    epochSeconds,
+    eMax,
+    pMinMicroUsdc,
+    odds: checkOdds(args.odds),
+    nextEpoch: 0,
+    refSlot: 0n,
     emitted: 0n,
+    cumulativeEmissionCap: 0n,
     vault: 0n,
     points: new Map(),
     pointsTotal: 0n,
@@ -92,12 +149,12 @@ export function newCalcState(launchTime: number, odds: number): CalcState {
 }
 
 const add = (m: Map<Addr, bigint>, u: Addr, v: bigint) => m.set(u, (m.get(u) ?? 0n) + v);
-const tot = (s: CalcState, u: Addr): UserTotals => {
+const tot = (s: EpochCalcState, u: Addr): UserTotals => {
   let t = s.totals.get(u);
   if (!t) s.totals.set(u, (t = { fees: 0n, mined: 0n, fromVault: 0n, refined: 0n }));
   return t;
 };
-const min = (a: bigint, b: bigint) => (a < b ? a : b);
+const minBig = (a: bigint, b: bigint) => (a < b ? a : b);
 
 const pointsAtLeast = (points: ReadonlyMap<Addr, bigint>, least: bigint): bigint => {
   let sum = 0n;
@@ -105,8 +162,8 @@ const pointsAtLeast = (points: ReadonlyMap<Addr, bigint>, least: bigint): bigint
   return sum;
 };
 
-/** 90% of the vault by points among wallets with at least `least`; 10% + dust stays; all points reset. */
-function pop(s: CalcState, minute: number, block: bigint, least: bigint): VaultPop {
+/** 90% of the vault shared by points among wallets with at least `least`; 10% + dust stays; all points reset. */
+function popVault(s: EpochCalcState, epoch: number, slot: bigint, least: bigint): EpochVaultPop {
   const v = s.vault;
   const pay = (v * 9n) / 10n;
   let amount = 0n;
@@ -124,7 +181,7 @@ function pop(s: CalcState, minute: number, block: bigint, least: bigint): VaultP
       }
     }
   }
-  const out: VaultPop = { minute, block, amount, kept: v - amount, recipients, pointsTotal: shared };
+  const out: EpochVaultPop = { epoch, slot, amount, kept: v - amount, recipients, pointsTotal: shared };
   s.vault = v - amount;
   s.points = new Map();
   s.pointsTotal = 0n;
@@ -132,99 +189,122 @@ function pop(s: CalcState, minute: number, block: bigint, least: bigint): VaultP
 }
 
 /**
- * Settles minutes nextMinute..throughMinute: activity-gated trader emission, vault emission & dust,
- * points accrual, rolling vault pop test per minute's seed, then refining distribution by unclaimed balance.
+ * Settles strictly ONE completed epoch (`input.epoch === s.nextEpoch`) under Model A Smooth:
+ * - Quiet 0-fee epochs emit 0 HLO, skip seed lookup, and never roll the vault.
+ * - Active epochs compute Model A Smooth bounds, distribute `eAvail` strictly to bet losers by
+ *   `w_{u,i} = f_i * (s_u / L_i)`, roll sub-lamport rounding dust straight into the vault so
+ *   `sum(paid) + toVault === eAvail + vaultAvail` holds to the exact atomic unit, and roll the
+ *   1-in-odds Solana blockhash vault pop.
+ * - Finally distributes refining (`refined + carry`) proportionally to unclaimed balances.
  */
-export function applyCheckpoint(s: CalcState, c: CheckpointInput): CheckpointResult {
-  if (!Number.isSafeInteger(c.throughMinute)) throw new Error(`throughMinute ${c.throughMinute} is not a safe integer`);
-  if (c.burned < 0n) throw new Error(`burned ${c.burned} is negative`);
-  if (c.refined < 0n) throw new Error(`refined ${c.refined} is negative`);
-  if (c.throughMinute < s.nextMinute) throw new Error(`minute ${c.throughMinute} is already checkpointed`);
-  if (c.refBlock < s.refBlock) throw new Error(`refBlock ${c.refBlock} is below ${s.refBlock}`);
-  if (c.quietFrom !== null && !Number.isSafeInteger(c.quietFrom)) throw new Error(`quietFrom ${c.quietFrom} is not a safe integer`);
-  const first = s.nextMinute;
-  const count = c.throughMinute - first + 1;
-  if (c.seeds.length !== count) throw new Error(`${c.seeds.length} seeds for the ${count} minutes ${first}..${c.throughMinute}`);
-  c.seeds.forEach((sd, i) => {
-    if (sd.minute !== first + i) throw new Error(`seed ${i} is for minute ${sd.minute}, not ${first + i}`);
-    if (!HASH_RE.test(sd.hash)) throw new Error(`seed for minute ${sd.minute}: bad block hash ${sd.hash}`);
-    if (sd.block < 0n || (i > 0 && sd.block < c.seeds[i - 1].block)) throw new Error(`seed for minute ${sd.minute}: block ${sd.block} is out of order`);
-  });
-  for (const r of c.rows) {
-    if (r.minute < first || r.minute > c.throughMinute) throw new Error(`row for minute ${r.minute} is outside ${first}..${c.throughMinute}`);
-    if (r.fee <= 0n) throw new Error(`non-positive fee in row for minute ${r.minute}`);
+export function applyEpochCheckpoint(
+  s: EpochCalcState,
+  input: EpochCheckpointInput,
+): EpochCheckpointResult {
+  if (!Number.isSafeInteger(input.epoch) || input.epoch < 0) {
+    throw new Error(`epoch ${input.epoch} is not a non-negative safe integer`);
   }
-  const fees = feesByMinute(c.rows);
-  const room = MAX_SUPPLY - POOL_RESERVE + c.burned;
+  if (input.epoch !== s.nextEpoch) {
+    throw new Error(`strict 1-epoch settlement violated: got epoch ${input.epoch}, expected ${s.nextEpoch}`);
+  }
+  if (input.refSlot < s.refSlot) {
+    throw new Error(`refSlot ${input.refSlot} regressed below ${s.refSlot}`);
+  }
+  if (input.burned < 0n) throw new Error(`burned ${input.burned} is negative`);
+  if (input.refined < 0n) throw new Error(`refined ${input.refined} is negative`);
+
+  const weights = computeEpochLoserWeights(input.bets, input.epoch);
+  const F = weights.totalFeesMicroUsdc;
+  const bounds = modelAEpochBounds(F, input.epochPriceMicroUsdc, s.eMax, s.pMinMicroUsdc);
+  const nextCap = nextCumulativeEmissionCap(s.cumulativeEmissionCap, bounds.mintBound, input.burned);
+
   let emitted = 0n;
-  let toTraders = 0n;
+  let toLosers = 0n;
   let toVault = 0n;
-  let feeSum = 0n;
-  const pops: VaultPop[] = [];
+  let roundingDustToVault = 0n;
+  let pop: EpochVaultPop | null = null;
 
-  for (let m = first; m <= c.throughMinute; m++) {
-    const f = fees.get(m);
-    let F = 0n;
-    if (f) for (const v of f.values()) F += v;
-    const quiet = F === 0n && c.quietFrom !== null && m >= c.quietFrom;
+  if (F > 0n) {
+    if (!input.seed) {
+      throw new Error(`active epoch ${input.epoch} (fees=${F}) requires a Solana blockhash seed`);
+    }
+    if (input.seed.epoch !== input.epoch) {
+      throw new Error(`seed epoch ${input.seed.epoch} does not match epoch ${input.epoch}`);
+    }
+    if (!HASH_RE.test(input.seed.hash)) {
+      throw new Error(`seed for epoch ${input.epoch}: bad block hash ${input.seed.hash}`);
+    }
+    if (input.seed.slot < 0n) {
+      throw new Error(`seed for epoch ${input.epoch}: negative slot ${input.seed.slot}`);
+    }
 
+    const room = MAX_SUPPLY - POOL_RESERVE + input.burned;
     const left = room > s.emitted ? room - s.emitted : 0n;
-    const trader = quiet ? 0n : min(TRADER_PER_MINUTE, left);
-    const vaultPart = min(VAULT_PER_MINUTE, left - trader);
-    s.emitted += trader + vaultPart;
-    emitted += trader + vaultPart;
+    const eAvail = minBig(bounds.eBound, left);
+    const vAvail = minBig(bounds.vaultBound, left - eAvail);
+    emitted = eAvail + vAvail;
+    s.emitted += emitted;
 
     let paid = 0n;
-    if (f && F > 0n) {
-      for (const [u, v] of f) {
-        const a = (trader * v) / F;
-        const t = tot(s, u);
-        t.fees += v;
-        if (a > 0n) {
-          add(s.earned, u, a);
-          t.mined += a;
-          paid += a;
+    if (weights.totalWeight > 0n) {
+      for (const row of weights.rows) {
+        const share = (eAvail * row.weight) / weights.totalWeight;
+        const t = tot(s, row.user);
+        t.fees += row.weight / WEIGHT_SCALE;
+        if (share > 0n) {
+          add(s.earned, row.user, share);
+          t.mined += share;
+          paid += share;
         }
-        add(s.points, u, v);
+        add(s.points, row.user, row.weight);
       }
-      s.pointsTotal += F;
-      feeSum += F;
+      s.pointsTotal += weights.totalWeight;
     }
-    toTraders += paid;
-    toVault += trader - paid + vaultPart;
-    s.vault += trader - paid + vaultPart;
 
-    const seed = c.seeds[m - first];
-    if (popsAt(seed.hash, m, s.odds)) pops.push(pop(s, m, seed.block, minimumAt(c.minimum, m)));
+    roundingDustToVault = eAvail - paid;
+    toLosers = paid;
+    toVault = vAvail + roundingDustToVault;
+    s.vault += toVault;
+
+    // Exact atomic-unit conservation check: sum(paid) + toVault === eAvail + vAvail === emitted
+    if (toLosers + toVault !== emitted) {
+      throw new Error(`internal accounting mismatch in epoch ${input.epoch}`);
+    }
+
+    if (popsAt(input.seed.hash, input.epoch, s.odds)) {
+      pop = popVault(s, input.epoch, input.seed.slot, minimumAt(input.minimum, input.epoch));
+    }
   }
-  s.nextMinute = c.throughMinute + 1;
-  s.refBlock = c.refBlock;
 
-  // Refining: pool plus carry, distributed proportionally by unclaimed balance at refBlock.
-  const pool = c.refined + s.refiningCarry;
-  let shared = 0n;
-  if (pool > 0n) {
+  s.cumulativeEmissionCap = nextCap;
+  s.nextEpoch = input.epoch + 1;
+  s.refSlot = input.refSlot;
+
+  // Refining: pool plus carry, distributed proportionally by unclaimed balance at refSlot.
+  const refiningPool = input.refined + s.refiningCarry;
+  let refiningShared = 0n;
+  if (refiningPool > 0n) {
     const base: [Addr, bigint][] = [];
-    let total = 0n;
+    let totalUnclaimed = 0n;
     for (const [u, e] of s.earned) {
-      const cl = c.claimed.get(u) ?? 0n;
+      const cl = input.claimed.get(u) ?? 0n;
       if (e > cl) {
         base.push([u, e - cl]);
-        total += e - cl;
+        totalUnclaimed += e - cl;
       }
     }
-    if (total > 0n) {
+    if (totalUnclaimed > 0n) {
       for (const [u, b] of base) {
-        const a = (pool * b) / total;
+        const a = (refiningPool * b) / totalUnclaimed;
         if (a > 0n) {
           add(s.earned, u, a);
           tot(s, u).refined += a;
-          shared += a;
+          refiningShared += a;
         }
       }
     }
   }
-  s.refiningCarry = pool - shared;
+  s.refiningCarry = refiningPool - refiningShared;
 
   let totalEntitled = 0n;
   const entitlements = new Map<Addr, bigint>();
@@ -232,21 +312,31 @@ export function applyCheckpoint(s: CalcState, c: CheckpointInput): CheckpointRes
     if (e > 0n) entitlements.set(u, e);
     totalEntitled += e;
   }
+
   return {
-    throughMinute: c.throughMinute,
-    refBlock: c.refBlock,
+    epoch: input.epoch,
+    refSlot: input.refSlot,
+    epochFeesMicroUsdc: F,
+    effectivePriceMicroUsdc: bounds.effectivePriceMicroUsdc,
+    eBound: bounds.eBound,
+    vaultBound: bounds.vaultBound,
+    mintBound: bounds.mintBound,
+    cumulativeEmissionCap: nextCap,
     emitted,
-    toTraders,
+    toLosers,
     toVault,
-    fees: feeSum,
-    pops,
-    refiningPool: pool,
-    refiningShared: shared,
+    roundingDustToVault,
+    settledBetCount: weights.settledBetCount,
+    refundedBetCount: weights.refundedBetCount,
+    rows: weights.rows,
+    pop,
+    refiningPool,
+    refiningShared,
     refiningCarry: s.refiningCarry,
     vault: s.vault,
     points: new Map(s.points),
     pointsTotal: s.pointsTotal,
-    sharePoints: pointsAtLeast(s.points, minimumAt(c.minimum, s.nextMinute)),
+    sharePoints: pointsAtLeast(s.points, minimumAt(input.minimum, s.nextEpoch)),
     totalEntitled,
     entitlements,
     totals: new Map([...s.totals].map(([u, t]) => [u, { ...t }] as const)),
@@ -255,19 +345,23 @@ export function applyCheckpoint(s: CalcState, c: CheckpointInput): CheckpointRes
 
 const byAddr = ([a]: [Addr, unknown], [b]: [Addr, unknown]) => (a < b ? -1 : a > b ? 1 : 0);
 
-/** Deterministic JSON state snapshot. Version 3: Solana 9-decimal HLO & 1e-6 USDC fees. */
-export function serializeState(s: CalcState): string {
+/** Deterministic JSON state snapshot. Version 4: Model A Smooth Epoch Losers-Only engine. */
+export function serializeEpochState(s: EpochCalcState): string {
   const m = (x: Map<Addr, bigint>) => [...x].sort(byAddr).map(([u, v]) => [u, v.toString()]);
   const t = [...s.totals]
     .sort(byAddr)
     .map(([u, v]) => [u, v.fees.toString(), v.mined.toString(), v.fromVault.toString(), v.refined.toString()]);
   return JSON.stringify({
-    v: 3,
-    launchTime: s.launchTime,
+    v: 4,
+    epochLaunchTime: s.epochLaunchTime,
+    epochSeconds: s.epochSeconds,
+    eMax: s.eMax.toString(),
+    pMinMicroUsdc: s.pMinMicroUsdc.toString(),
     odds: s.odds,
-    nextMinute: s.nextMinute,
-    refBlock: s.refBlock.toString(),
+    nextEpoch: s.nextEpoch,
+    refSlot: s.refSlot.toString(),
     emitted: s.emitted.toString(),
+    cumulativeEmissionCap: s.cumulativeEmissionCap.toString(),
     vault: s.vault.toString(),
     points: m(s.points),
     pointsTotal: s.pointsTotal.toString(),
@@ -277,18 +371,25 @@ export function serializeState(s: CalcState): string {
   });
 }
 
-export function deserializeState(text: string): CalcState {
+export function deserializeEpochState(text: string): EpochCalcState {
   const j = JSON.parse(text);
-  if (j.v !== 3) throw new Error(`unsupported calc state version ${j.v} (expected 3 for Solana)`);
-  if (!Number.isSafeInteger(j.launchTime)) throw new Error(`launchTime ${j.launchTime} is not a safe integer`);
+  if (j.v !== 4) throw new Error(`unsupported calc state version ${j.v} (expected 4 for Model A Smooth)`);
+  if (!Number.isSafeInteger(j.epochLaunchTime)) throw new Error(`bad epochLaunchTime ${j.epochLaunchTime}`);
+  if (!Number.isSafeInteger(j.epochSeconds) || j.epochSeconds < MIN_EPOCH_SECONDS) {
+    throw new Error(`bad epochSeconds ${j.epochSeconds}`);
+  }
   const odds = checkOdds(j.odds);
   const m = (a: [string, string][]) => new Map(a.map(([u, v]) => [u as Addr, BigInt(v)] as const));
   return {
-    launchTime: j.launchTime,
+    epochLaunchTime: j.epochLaunchTime,
+    epochSeconds: j.epochSeconds,
+    eMax: BigInt(j.eMax),
+    pMinMicroUsdc: BigInt(j.pMinMicroUsdc),
     odds,
-    nextMinute: j.nextMinute,
-    refBlock: BigInt(j.refBlock),
+    nextEpoch: j.nextEpoch,
+    refSlot: BigInt(j.refSlot),
     emitted: BigInt(j.emitted),
+    cumulativeEmissionCap: BigInt(j.cumulativeEmissionCap),
     vault: BigInt(j.vault),
     points: m(j.points),
     pointsTotal: BigInt(j.pointsTotal),

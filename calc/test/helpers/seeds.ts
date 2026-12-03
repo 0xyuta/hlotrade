@@ -1,4 +1,4 @@
-import { bytesToHex32, popsAt, type Hash32, type Seed } from "../../src/index.js";
+import { bytesToHex32, popsAt, type EpochSeed, type Hash32 } from "../../src/index.js";
 
 /** The first 32-byte hash 0x00..01, 0x00..02, ... for which `want` holds. */
 export function hashWhere(want: (h: Hash32) => boolean): Hash32 {
@@ -13,21 +13,17 @@ export function hashWhere(want: (h: Hash32) => boolean): Hash32 {
   }
 }
 
-/** Seeds for minutes from..through: minute m pops iff `pop` includes it (with these odds). */
-export function seedsFor(
-  from: number,
-  through: number,
-  o: { odds: number; pop?: readonly number[]; block?: (m: number) => bigint },
-): Seed[] {
-  const out: Seed[] = [];
-  for (let m = from; m <= through; m++) {
-    const want = o.pop?.includes(m) ?? false;
-    if (o.odds === 1 && !want) throw new Error(`with odds 1 every minute pops (minute ${m})`);
-    out.push({
-      minute: m,
-      block: o.block?.(m) ?? 1000n + BigInt(m),
-      hash: hashWhere((h) => popsAt(h, m, o.odds) === want),
-    });
-  }
-  return out;
+/** Deterministic seed for a single epoch `epoch` that pops iff `wantPop` is true. */
+export function epochSeedFor(
+  epoch: number,
+  odds: number,
+  wantPop: boolean,
+  slot: bigint = 1000n + BigInt(epoch),
+): EpochSeed {
+  if (odds === 1 && !wantPop) throw new Error(`with odds 1 every active epoch pops (epoch ${epoch})`);
+  return {
+    epoch,
+    slot,
+    hash: hashWhere((h) => popsAt(h, epoch, odds) === wantPop),
+  };
 }

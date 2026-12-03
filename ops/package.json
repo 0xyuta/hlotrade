@@ -6,9 +6,11 @@
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "worker": "tsx src/main.ts",
-    "sweep": "tsx src/main.ts --once --sweep-now",
-    "dry-run": "tsx src/main.ts --once --sweep-now --dry-run"
+    "worker": "tsx src/bet-worker.ts",
+    "bet-worker": "tsx src/bet-worker.ts",
+    "buyback": "tsx src/cron-buyback.ts",
+    "sweep": "tsx src/cron-buyback.ts --sweep-now",
+    "dry-run": "tsx src/bet-worker.ts --once --dry-run"
   },
   "dependencies": {
     "@ellipsis-labs/rise": "0.11.1",
