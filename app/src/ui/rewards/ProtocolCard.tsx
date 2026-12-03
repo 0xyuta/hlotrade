@@ -12,9 +12,9 @@ export function ProtocolCard({ data }: { data: RewardsSnapshot }) {
 
   return (
     <section className="card">
-      <h2 className="card-h">Protocol & buyback</h2>
+      <h2 className="card-h">Protocol &amp; buybacks</h2>
       <p className="card-sub">
-        90% of builder fee USDC buys back HLO on Solana: 90% of bought HLO is burned permanently (expanding supply room under the 5M cap) and 10% flows to stakers.
+        Settled bet fees buy back HLO on Solana hourly: 90% of bought HLO is burned permanently (expanding supply room under the 5M cap) and 10% flows to stakers.
       </p>
 
       <div className="stat">
@@ -34,8 +34,8 @@ export function ProtocolCard({ data }: { data: RewardsSnapshot }) {
         <span className="v">{fmtHlo(c?.totalRefined ?? 0n, 4)} HLO</span>
       </div>
       <div className="stat">
-        <span className="k">Latest settled minute</span>
-        <span className="v">{c?.hasSettled ? `#${c.latestMinute.toString()}` : "None yet"}</span>
+        <span className="k">Latest settled round</span>
+        <span className="v">{c?.hasSettled ? `#${c.latestEpoch.toString()}` : "None yet"}</span>
       </div>
       <div className="stat">
         <span className="k">Reference Solana slot</span>

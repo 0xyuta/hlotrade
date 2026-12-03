@@ -5,11 +5,13 @@
   "phoenixWs": "wss://perp-api.phoenix.trade/v1/ws",
   "builder": "J4neU4GrwodjRAaLkrpct4kmmjCAU29rYG3Dc2prPGdE",
   "builderFeeBps": 5,
-  "programId": "DWLhbQ761JnKRogV9fuRfJ9uv5tPBWTPp1k1xiH57SZ6",
-  "hloMint": "BAFW1pK9r7nqdTTKTjX9Y8L6wGVvALXwaqX5LPsAHVXK",
+  "programId": "7bWfaD7FxKHdpoCa3UrQieWufbSnAYo52AZyaoFXU7V6",
+  "betsProgramId": "BV3VGoncgGL7k48M9N4MnTSdx5wskMiR7Prsy8tsvTwK",
+  "hloMint": "H5NDUj5UwdcgMbyh2vdtmi5RnYgiN41N9i3YQu79tTbd",
   "usdcMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-  "rewardsBase": "https://files-sol.hlotrade.xyz/mainnet-beta/",
+  "rewardsBase": "https://app.hlotrade.xyz/rewards/mainnet-beta/",
   "jupiterApi": "/api/jup",
+  "appOrigin": "https://app.hlotrade.xyz",
   "popOdds": 60,
   "withdrawEnabled": true
 }

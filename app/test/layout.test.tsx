@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import mainnetJson from "../src/config/mainnet.json" with { type: "json" };
+import devnetJson from "../src/config/devnet.json" with { type: "json" };
 import { validateConfig } from "../src/config/validate";
 import { App } from "../src/App";
 
@@ -28,26 +28,93 @@ vi.mock("../src/phoenix/PhoenixProvider", async (orig) => {
   };
 });
 
-vi.mock("../src/phoenix/AccountProvider", () => ({
-  AccountProvider: ({ children }: { children: React.ReactNode }) => children,
-  useAccount: () => ({
-    status: "disconnected",
-    phoenixUsdc: 0,
-    walletUsdc: 0,
-    walletSol: 0,
-    positions: [],
-    openOrders: [],
-    fills: [],
-    onboarding: false,
-    error: null,
-    refresh: () => undefined,
-    onboard: async () => ({ ok: true, text: "ok" }),
-  }),
-}));
-
-vi.mock("../src/ui/trade/Chart", () => ({
-  Chart: ({ coin }: { coin: string }) => <div data-testid="chart">Chart {coin}</div>,
-}));
+vi.mock("../src/bets/useBets", async (orig) => {
+  const actual = await orig<typeof import("../src/bets/useBets")>();
+  const sampleBets = [
+    {
+      betId: 1n,
+      pubkey: "Bet1111111111111111111111111111111111111111",
+      escrowVault: "Esc1111111111111111111111111111111111111111",
+      title: "SOL above $160",
+      format: "duel" as const,
+      mode: "price" as const,
+      status: "open" as const,
+      creator: "82miBhLkQhx7UCZeGTUa6japTF4Vji6UF7Xz81MJYxib",
+      creatorSide: "yes" as const,
+      duelStake: 25_000_000n,
+      duelCounterparty: null,
+      yesTotal: 25_000_000n,
+      noTotal: 0n,
+      totalPot: 25_000_000n,
+      yesCount: 1,
+      noCount: 0,
+      lockTime: Math.floor(Date.now() / 1000) + 3600,
+      expiryTime: Math.floor(Date.now() / 1000) + 7200,
+      marketSymbol: "SOL",
+      targetPrice1e6: 160_000_000n,
+      comparator: "gte" as const,
+      settledPrice1e6: 0n,
+      winningSide: "none" as const,
+      referees: [],
+      refereeVotes: [],
+      proposedOutcome: "none" as const,
+      proposer: null,
+      proposerSide: "none" as const,
+      proposedAt: 0,
+      forfeitWindowSecs: 0,
+      refereeTimeoutSecs: 0,
+      proofUrl: "",
+      positions: [],
+    },
+    {
+      betId: 2n,
+      pubkey: "Bet2222222222222222222222222222222222222222",
+      escrowVault: "Esc2222222222222222222222222222222222222222",
+      title: "Lakers win tonight",
+      format: "group" as const,
+      mode: "referee" as const,
+      status: "open" as const,
+      creator: "82miBhLkQhx7UCZeGTUa6japTF4Vji6UF7Xz81MJYxib",
+      creatorSide: "yes" as const,
+      duelStake: 10_000_000n,
+      duelCounterparty: null,
+      yesTotal: 30_000_000n,
+      noTotal: 20_000_000n,
+      totalPot: 50_000_000n,
+      yesCount: 2,
+      noCount: 1,
+      lockTime: Math.floor(Date.now() / 1000) + 3600,
+      expiryTime: Math.floor(Date.now() / 1000) + 7200,
+      marketSymbol: "",
+      targetPrice1e6: 0n,
+      comparator: "gte" as const,
+      settledPrice1e6: 0n,
+      winningSide: "none" as const,
+      referees: ["3NgwrUGeyB2YHXZMAFezUS6A3jdQwBZLAtorYaozM515"],
+      refereeVotes: ["none" as const],
+      proposedOutcome: "none" as const,
+      proposer: null,
+      proposerSide: "none" as const,
+      proposedAt: 0,
+      forfeitWindowSecs: 3600,
+      refereeTimeoutSecs: 7200,
+      proofUrl: "",
+      positions: [],
+    },
+  ];
+  return {
+    ...actual,
+    useBetsFeed: () => ({ bets: sampleBets, loading: false, error: null, reload: async () => undefined }),
+    usePlayDollars: () => ({
+      balance: 1_000_000_000n,
+      loading: false,
+      faucetBusy: false,
+      faucetMsg: null,
+      claimFreeDollars: async () => undefined,
+      reload: async () => undefined,
+    }),
+  };
+});
 
 function mockViewport(narrow: boolean) {
   Object.defineProperty(window, "matchMedia", {
@@ -64,43 +131,54 @@ function mockViewport(narrow: boolean) {
   });
 }
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  window.history.replaceState({}, "", "/");
+});
 
-const validated = validateConfig(mainnetJson);
-if (validated.kind !== "ok") throw new Error("invalid mainnet.json");
+const validated = validateConfig(devnetJson);
+if (validated.kind !== "ok") throw new Error("invalid devnet.json");
 const cfg = validated.config;
 
-describe("Desktop & mobile layouts", () => {
-  it("renders desktop layout with tabs, MarketPicker, clean OrderForm, and AccountTabs", () => {
+describe("Desktop & mobile consumer Bets layouts", () => {
+  it("renders focused desktop navigation, hero, and bet feed without old Perps Trade tab", () => {
     mockViewport(false);
     render(<App config={cfg} />);
-    expect(screen.getByRole("button", { name: "Trade" })).toBeTruthy();
+
+    // Focused 4-tab desktop navigation + Devnet actions
+    expect(screen.getByRole("button", { name: "Bets" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Rewards" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Buy HLO" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
-    expect(screen.getByText("SOL-PERP")).toBeTruthy();
-    expect(screen.getByText(/Positions \(0\)/)).toBeTruthy();
-    expect(screen.queryByText(/Post-Only/i)).toBeNull();
-    expect(screen.queryByText(/builder fee/i)).toBeNull();
+    expect(screen.getByRole("button", { name: "Explore" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Tokenomics" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Trade" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Swap HLO" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Free Play $" })).toBeTruthy();
+    expect(screen.getByText("Devnet Demo")).toBeTruthy();
+
+    // Friend-and-family hero + live bet cards
+    expect(screen.getByText(/Bet with friends on anything\. Win the pot, or earn HLO\./i)).toBeTruthy();
+    expect(screen.getByText("SOL above $160")).toBeTruthy();
+    expect(screen.getByText("Lakers win tonight")).toBeTruthy();
     expect(screen.getByText(/not affiliated with any exchange/i)).toBeTruthy();
+
+    // Filter pills work cleanly
+    fireEvent.click(screen.getByRole("tab", { name: "With Friends" }));
+    expect(screen.getByText("Lakers win tonight")).toBeTruthy();
+    expect(screen.queryByText("SOL above $160")).toBeNull();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Live Prices" }));
+    expect(screen.getByText("SOL above $160")).toBeTruthy();
+    expect(screen.queryByText("Lakers win tonight")).toBeNull();
   });
 
-  it("renders mobile layout with BottomNav, MarketList, and all 5 Phoenix market categories", () => {
+  it("renders mobile layout with BottomNav (Bets, + New Bet, My Bets, Rewards, More)", () => {
     mockViewport(true);
     render(<App config={cfg} />);
-    expect(screen.getByRole("heading", { name: "Markets" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Markets" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Positions" })).toBeTruthy();
+
+    expect(screen.getByRole("button", { name: "Bets" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "+ New Bet" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "My Bets" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Rewards" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "More" })).toBeTruthy();
-
-    // Filter by Pre-IPO category
-    fireEvent.click(screen.getByRole("tab", { name: "Pre-IPO" }));
-    expect(screen.getByText("SPCX")).toBeTruthy();
-    expect(screen.queryByText("EURUSD")).toBeNull();
-
-    // Filter by FX category
-    fireEvent.click(screen.getByRole("tab", { name: "FX" }));
-    expect(screen.getByText("EURUSD")).toBeTruthy();
-    expect(screen.queryByText("SPCX")).toBeNull();
   });
 });

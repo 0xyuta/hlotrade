@@ -1,15 +1,28 @@
 {
-  "cluster": "mainnet-beta",
-  "solanaRpc": "https://solana-rpc.publicnode.com",
+  "cluster": "devnet",
+  "solanaRpc": "https://api.devnet.solana.com",
   "phoenixApi": "https://perp-api.phoenix.trade",
   "phoenixWs": "wss://perp-api.phoenix.trade/v1/ws",
   "builder": "J4neU4GrwodjRAaLkrpct4kmmjCAU29rYG3Dc2prPGdE",
   "builderFeeBps": 5,
-  "programId": "DWLhbQ761JnKRogV9fuRfJ9uv5tPBWTPp1k1xiH57SZ6",
-  "hloMint": "BAFW1pK9r7nqdTTKTjX9Y8L6wGVvALXwaqX5LPsAHVXK",
-  "usdcMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-  "rewardsBase": "http://localhost:5173/rewards-local/",
+  "programId": "7bWfaD7FxKHdpoCa3UrQieWufbSnAYo52AZyaoFXU7V6",
+  "betsProgramId": "BV3VGoncgGL7k48M9N4MnTSdx5wskMiR7Prsy8tsvTwK",
+  "hloMint": "H5NDUj5UwdcgMbyh2vdtmi5RnYgiN41N9i3YQu79tTbd",
+  "usdcMint": "BnqRtDAgphc1FbyKAR2taC1gC12xZ7SJRUNjP5hnyXZf",
+  "rewardsBase": "http://localhost:5173/rewards/devnet/",
   "jupiterApi": "/api/jup",
+  "appOrigin": "https://app.hlotrade.xyz",
   "popOdds": 60,
-  "withdrawEnabled": true
+  "withdrawEnabled": false,
+  "raydiumPool": {
+    "programId": "CPMDWBwJDtYax9qW7AyRuVC19Cc4L4Vcy4n2BHAbHkCW",
+    "poolState": "2rfLgRmQpikQXFe6K5Fy8RJ8cXYZhuGXyFyxnt2dNBN9",
+    "ammConfig": "9zSzfkYy6awexsHvmggeH36pfVUdDGyCcwmjT3AQPBj6",
+    "token0Vault": "FDXs7GDzEM6MSA2uTYacsph9ZwvwRbbL8CWYrj9eCp8G",
+    "token1Vault": "4K6pujHrxBKLyxrsbJri3Z8YYRKL6tdWNTLEQ2Y9zqCg",
+    "token0Mint": "BnqRtDAgphc1FbyKAR2taC1gC12xZ7SJRUNjP5hnyXZf",
+    "token1Mint": "H5NDUj5UwdcgMbyh2vdtmi5RnYgiN41N9i3YQu79tTbd",
+    "observationState": "94mvVUqRpkcx24SUqoP6A4CQbqqY1hFoXmYsNDeN1Snd",
+    "tradeFeeRate": 2500
+  }
 }

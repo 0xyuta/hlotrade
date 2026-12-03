@@ -23,6 +23,7 @@ import { sendSerializedBase64Tx, sendSolanaInstructions, SWAP_CU } from "../wall
 export const RAYDIUM_CPMM_PROGRAM_ID = address("CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C");
 export const RAYDIUM_SWAP_BASE_INPUT_DISC = sha256(new TextEncoder().encode("global:swap_base_input")).slice(0, 8);
 const FEE_DENOM = 1_000_000n;
+const HLO_SCALE = 1_000_000_000n;
 
 export type SwapSide = "buy" | "sell";
 
@@ -44,6 +45,32 @@ export interface BrowserSwapQuote {
 export type QuoteOutcome =
   | { kind: "quote"; quote: BrowserSwapQuote }
   | { kind: "unavailable"; reason: string };
+
+/**
+ * Dynamically maps `(inputMint, outputMint)` to the exact `(inputVault, outputVault)` on a
+ * Raydium CPMM pool — NEVER assuming `token0 = HLO`.
+ */
+export function resolveRaydiumSwapVaults(
+  pool: RaydiumPoolAppConfig,
+  inputMint: Address,
+  outputMint: Address,
+): { inputVault: Address; outputVault: Address; zeroForOne: boolean } {
+  const m0 = address(pool.token0Mint);
+  const m1 = address(pool.token1Mint);
+  if (inputMint === m0 && outputMint === m1) {
+    return { inputVault: address(pool.token0Vault), outputVault: address(pool.token1Vault), zeroForOne: true };
+  }
+  if (inputMint === m1 && outputMint === m0) {
+    return { inputVault: address(pool.token1Vault), outputVault: address(pool.token0Vault), zeroForOne: false };
+  }
+  throw new Error("Configured Raydium CPMM pool mints do not match this swap pair.");
+}
+
+/** Computes spot price of 1 HLO in micro-USDC from `(usdcReserve, hloReserve)` (6 dec / 9 dec). */
+export function computeHloSpotPriceMicroUsdc(usdcReserve: bigint, hloReserve: bigint): bigint {
+  if (usdcReserve <= 0n || hloReserve <= 0n) throw new Error("Pool has no liquidity yet.");
+  return (usdcReserve * HLO_SCALE) / hloReserve;
+}
 
 export function parseTokenAmount(raw: string, decimals: number): bigint | null {
   const s = raw.trim();
@@ -106,11 +133,12 @@ export async function findRaydiumCpmmAuthority(programId: Address = RAYDIUM_CPMM
   )[0];
 }
 
-/** Builds the 13-account Raydium CPMM `swap_base_input` instruction with strict `minOut`. */
+/** Builds the 13-account Raydium CPMM `swap_base_input` instruction resolving vaults dynamically by mint. */
 export async function buildRaydiumCpmmSwapIx(args: {
   payer: Address;
   pool: RaydiumPoolAppConfig;
   inputMint: Address;
+  outputMint?: Address;
   userInputAta: Address;
   userOutputAta: Address;
   amountIn: bigint;
@@ -120,13 +148,16 @@ export async function buildRaydiumCpmmSwapIx(args: {
   if (args.amountIn <= 0n || args.minOut <= 0n) {
     throw new Error("Raydium swap requires positive input and minimum output.");
   }
-  const zeroForOne = args.inputMint === address(args.pool.token0Mint);
-  if (!zeroForOne && args.inputMint !== address(args.pool.token1Mint)) {
-    throw new Error("Input mint does not match configured Raydium CPMM pool.");
-  }
-  const inputVault = address(zeroForOne ? args.pool.token0Vault : args.pool.token1Vault);
-  const outputVault = address(zeroForOne ? args.pool.token1Vault : args.pool.token0Vault);
-  const outputMint = address(zeroForOne ? args.pool.token1Mint : args.pool.token0Mint);
+  const outputMint =
+    args.outputMint ??
+    (args.inputMint === address(args.pool.token0Mint)
+      ? address(args.pool.token1Mint)
+      : args.inputMint === address(args.pool.token1Mint)
+        ? address(args.pool.token0Mint)
+        : (() => {
+            throw new Error("Input mint does not match configured Raydium CPMM pool.");
+          })());
+  const { inputVault, outputVault } = resolveRaydiumSwapVaults(args.pool, args.inputMint, outputMint);
   const programId = args.programId ?? (args.pool.programId ? address(args.pool.programId) : RAYDIUM_CPMM_PROGRAM_ID);
   const authority = await findRaydiumCpmmAuthority(programId);
 
@@ -152,9 +183,8 @@ export async function buildRaydiumCpmmSwapIx(args: {
 }
 
 /**
- * Quotes USDC <-> HLO via our Cloudflare Worker Jupiter proxy (`/api/jup/quote`) first,
- * falling back cleanly to direct Raydium CPMM pool reserves when Jupiter has no route.
- * Never touches or holds a Jupiter API key in client JS.
+ * Quotes USDC <-> HLO via our Cloudflare Worker Jupiter proxy (`/api/jup/quote`) on Mainnet,
+ * falling back cleanly to dynamic-vault direct Raydium CPMM pool reserves.
  */
 export async function quoteSwap(args: {
   config: AppConfig;
@@ -162,7 +192,11 @@ export async function quoteSwap(args: {
   amountIn: bigint;
   slippageBps: number;
   fetchFn?: typeof fetch;
-  readReserves?: (pool: RaydiumPoolAppConfig, inputMint: Address) => Promise<{ inputReserve: bigint; outputReserve: bigint }>;
+  readReserves?: (
+    pool: RaydiumPoolAppConfig,
+    inputMint: Address,
+    outputMint: Address,
+  ) => Promise<{ inputReserve: bigint; outputReserve: bigint }>;
 }): Promise<QuoteOutcome> {
   const { config, side, amountIn, slippageBps } = args;
   const fetchFn = args.fetchFn ?? fetch;
@@ -171,8 +205,6 @@ export async function quoteSwap(args: {
   const inputDecimals = side === "buy" ? 6 : 9;
   const outputDecimals = side === "buy" ? 9 : 6;
 
-  // 1. On Mainnet-Beta, try Jupiter via same-origin Worker proxy first (secret stays server-side).
-  // On Devnet, route directly to the live Devnet Raydium CPMM pool without waiting on Jupiter Mainnet.
   if (config.cluster === "mainnet-beta") {
     try {
       const q = new URLSearchParams({
@@ -225,18 +257,17 @@ export async function quoteSwap(args: {
     }
   }
 
-  // 2. Fallback to direct Raydium CPMM pool reserves.
   if (!config.raydiumPool) {
     return {
       kind: "unavailable",
-      reason: "The HLO / USDC liquidity pool is not live yet. You can still earn HLO rewards by trading on Phoenix.",
+      reason: "The HLO / USDC liquidity pool is not live yet. You can still earn HLO rewards by placing bets.",
     };
   }
 
   try {
     const { inputReserve, outputReserve } = args.readReserves
-      ? await args.readReserves(config.raydiumPool, inputMint)
-      : await readRaydiumPoolReserves(config.solanaRpc, config.raydiumPool, inputMint);
+      ? await args.readReserves(config.raydiumPool, inputMint, outputMint)
+      : await readRaydiumPoolReserves(config.solanaRpc, config.raydiumPool, inputMint, outputMint);
 
     const { expectedOut, minOut, priceImpactPct } = quoteRaydiumCpmmMath({
       amountIn,
@@ -273,14 +304,10 @@ export async function readRaydiumPoolReserves(
   rpcUrl: string,
   pool: RaydiumPoolAppConfig,
   inputMint: Address,
+  outputMint: Address,
 ): Promise<{ inputReserve: bigint; outputReserve: bigint }> {
   const rpc = createSolanaRpc(rpcUrl);
-  const zeroForOne = inputMint === address(pool.token0Mint);
-  if (!zeroForOne && inputMint !== address(pool.token1Mint)) {
-    throw new Error("Configured Raydium pool mints do not match HLO / USDC.");
-  }
-  const inputVault = address(zeroForOne ? pool.token0Vault : pool.token1Vault);
-  const outputVault = address(zeroForOne ? pool.token1Vault : pool.token0Vault);
+  const { inputVault, outputVault } = resolveRaydiumSwapVaults(pool, inputMint, outputMint);
   const res = await rpc.getMultipleAccounts([inputVault, outputVault], { encoding: "base64", commitment: "confirmed" }).send();
   const [inAcc, outAcc] = res.value;
   if (!inAcc || !outAcc) throw new Error("Raydium pool vaults not found on-chain.");
@@ -291,8 +318,8 @@ export async function readRaydiumPoolReserves(
 }
 
 /**
- * Executes a quoted swap via Jupiter Worker proxy or direct Raydium CPMM `swap_base_input`.
- * Prepends idempotent output ATA creation on direct Raydium swaps when the destination ATA is absent.
+ * Executes a quoted swap via Jupiter Worker proxy or direct dynamic-vault Raydium CPMM `swap_base_input`.
+ * Prepends idempotent output ATA creation when absent.
  */
 export async function executeSwap(args: {
   config: AppConfig;
@@ -348,6 +375,7 @@ export async function executeSwap(args: {
       payer,
       pool: config.raydiumPool,
       inputMint: quote.inputMint,
+      outputMint: quote.outputMint,
       userInputAta,
       userOutputAta,
       amountIn: quote.amountIn,

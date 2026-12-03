@@ -31,9 +31,11 @@ import {
 } from "../src/solana/hloProgram";
 import {
   buildRaydiumCpmmSwapIx,
+  computeHloSpotPriceMicroUsdc,
   quoteRaydiumCpmmMath,
   quoteSwap,
   RAYDIUM_CPMM_PROGRAM_ID,
+  resolveRaydiumSwapVaults,
 } from "../src/swap/client";
 import { BotsScreen } from "../src/ui/bots/BotsScreen";
 import { groupMinuteRows } from "../src/ui/explore/ExploreScreen";
@@ -179,13 +181,19 @@ describe("Lean @solana/kit HLO program client + ATA safety + tx size", () => {
         hloMint: address(MAINNET_CFG.hloMint),
         stakeVault: DEMO_USER,
         rewardVault: DEMO_USER,
+        epochLaunchTime: 1_700_000_000n,
+        epochSeconds: 300n,
+        eMax: 62_500_000_000n,
+        pMinMicroUsdc: 50_000n,
         launchTime: 1_700_000_000n,
         hasSettled: true,
         paused: false,
+        latestEpoch: 42n,
         latestMinute: 42n,
         latestSlot: 300_000_000n,
         latestRoot: tree.root,
         latestTotalEntitled: 12_500_000_000n,
+        cumulativeEmissionCap: 12_500_000_000n,
         totalClaimedGross: 2_000_000_000n,
         totalPaid: 1_800_000_000n,
         totalRefined: 200_000_000n,
@@ -247,16 +255,16 @@ describe("Cloudflare Worker Jupiter proxy & browser Swap fallback", () => {
     };
 
     const qReq = new Request(
-      `https://sol.hlotrade.xyz/api/jup/quote?inputMint=${MAINNET_CFG.usdcMint}&outputMint=${MAINNET_CFG.hloMint}&amount=1000000&slippageBps=100`,
+      `https://app.hlotrade.xyz/api/jup/quote?inputMint=${MAINNET_CFG.usdcMint}&outputMint=${MAINNET_CFG.hloMint}&amount=1000000&slippageBps=100`,
     );
     const qRes = await handleJupiterProxy(qReq, { JUPITER_API_KEY: "secret-server-key" }, fakeFetch);
     expect(qRes.status).toBe(200);
     expect((calls[0].headers as Record<string, string>)["x-api-key"]).toBe("secret-server-key");
 
-    const badReq = new Request("https://sol.hlotrade.xyz/api/jup/quote?inputMint=bad&outputMint=bad&amount=0");
+    const badReq = new Request("https://app.hlotrade.xyz/api/jup/quote?inputMint=bad&outputMint=bad&amount=0");
     expect((await handleJupiterProxy(badReq, {}, fakeFetch)).status).toBe(400);
 
-    const swapReq = new Request("https://sol.hlotrade.xyz/api/jup/swap", {
+    const swapReq = new Request("https://app.hlotrade.xyz/api/jup/swap", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ quoteResponse: { outAmount: "1000" }, userPublicKey: DEMO_USER }),
@@ -317,6 +325,61 @@ describe("Cloudflare Worker Jupiter proxy & browser Swap fallback", () => {
       expect(ix.programAddress).toBe(RAYDIUM_CPMM_PROGRAM_ID);
       expect(ix.accounts).toHaveLength(13);
       expect(ix.data).toHaveLength(24);
+    }
+  });
+
+  it("resolves flipped Raydium CPMM vaults (token0 = Devnet-USDC, token1 = HLO) dynamically and quotes ~$0.05/HLO", async () => {
+    const dv = validateConfig(devnetJson);
+    if (dv.kind !== "ok" || !dv.config.raydiumPool) throw new Error("devnet pool missing");
+    const pool = dv.config.raydiumPool;
+
+    // Live Devnet pool has token0 = Devnet-USDC, token1 = HLO
+    expect(pool.token0Mint).toBe(dv.config.usdcMint);
+    expect(pool.token1Mint).toBe(dv.config.hloMint);
+
+    // Buy HLO (USDC -> HLO): inputVault must be token0Vault (USDC), outputVault token1Vault (HLO)
+    const buyVaults = resolveRaydiumSwapVaults(pool, address(dv.config.usdcMint), address(dv.config.hloMint));
+    expect(buyVaults.zeroForOne).toBe(true);
+    expect(buyVaults.inputVault).toBe(address(pool.token0Vault));
+    expect(buyVaults.outputVault).toBe(address(pool.token1Vault));
+
+    // Sell HLO (HLO -> USDC): inputVault must be token1Vault (HLO), outputVault token0Vault (USDC)
+    const sellVaults = resolveRaydiumSwapVaults(pool, address(dv.config.hloMint), address(dv.config.usdcMint));
+    expect(sellVaults.zeroForOne).toBe(false);
+    expect(sellVaults.inputVault).toBe(address(pool.token1Vault));
+    expect(sellVaults.outputVault).toBe(address(pool.token0Vault));
+
+    // Spot price for 500 USDC / 10,000 HLO must be 50_000 micro-USDC ($0.05), never inverted $20.00
+    expect(computeHloSpotPriceMicroUsdc(500_000_000n, 10_000_000_000_000n)).toBe(50_000n);
+
+    // Buying with 1 USDC at $0.05/HLO should quote ~19.9 HLO (around 19.9e9 raw units), not 0.05 HLO
+    const buyQuote = await quoteSwap({
+      config: dv.config,
+      side: "buy",
+      amountIn: 1_000_000n,
+      slippageBps: 100,
+      readReserves: async () => ({
+        inputReserve: 500_000_000n,
+        outputReserve: 10_000_000_000_000n,
+      }),
+    });
+    expect(buyQuote.kind).toBe("quote");
+    if (buyQuote.kind === "quote") {
+      expect(buyQuote.quote.expectedOut).toBeGreaterThan(19_500_000_000n);
+      expect(buyQuote.quote.expectedOut).toBeLessThan(20_000_000_000n);
+      const ix = await buildRaydiumCpmmSwapIx({
+        payer: DEMO_USER,
+        pool,
+        inputMint: address(dv.config.usdcMint),
+        outputMint: address(dv.config.hloMint),
+        userInputAta: DEMO_USER,
+        userOutputAta: DEMO_USER,
+        amountIn: 1_000_000n,
+        minOut: buyQuote.quote.minOut,
+      });
+      // Accounts 6 & 7 are inputVault & outputVault
+      expect(ix.accounts?.[6].address).toBe(address(pool.token0Vault));
+      expect(ix.accounts?.[7].address).toBe(address(pool.token1Vault));
     }
   });
 });
@@ -383,7 +446,7 @@ describe("Day 5 screens & Explore grouping", () => {
 
     // Faucet must refuse non-devnet and invalid wallets
     const prodRes = await handleDevnetFaucet(
-      new Request("https://sol.hlotrade.xyz/api/faucet", {
+      new Request("https://app.hlotrade.xyz/api/faucet", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ wallet: DEMO_USER }),
@@ -393,7 +456,7 @@ describe("Day 5 screens & Explore grouping", () => {
     expect(prodRes.status).toBe(404);
 
     const badWalletRes = await handleDevnetFaucet(
-      new Request("https://sol.hlotrade.xyz/api/faucet", {
+      new Request("https://app.hlotrade.xyz/api/faucet", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ wallet: "not-a-wallet" }),
@@ -415,7 +478,7 @@ describe("Day 5 screens & Explore grouping", () => {
       },
     };
     const mkReq = () =>
-      new Request("https://sol.hlotrade.xyz/api/faucet", {
+      new Request("https://app.hlotrade.xyz/api/faucet", {
         method: "POST",
         headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.10" },
         body: JSON.stringify({ wallet: DEMO_USER }),

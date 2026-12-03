@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { useAccount } from "../phoenix/AccountProvider";
+import { usePlayDollars } from "../bets/useBets";
+import { useConfig } from "../config/context";
+import { solscanUrl } from "../solana/hloProgram";
 import { useSession } from "../wallet/session";
 import { Avatar } from "./Avatar";
-import { fmtUsd, shortAddr } from "./format";
+import { fmtUsdc, shortAddr } from "./format";
 
 function avatarIdFor(addr: string): number {
   let h = 0;
@@ -10,9 +12,11 @@ function avatarIdFor(addr: string): number {
   return h % 8;
 }
 
-export function AccountMenu({ onTransfer }: { onTransfer?(d: "deposit" | "withdraw"): void }) {
+export function AccountMenu({ onOpenFaucet }: { onOpenFaucet?(): void }) {
+  const cfg = useConfig();
   const { session, disconnect } = useSession();
-  const account = useAccount();
+  const addr = session.kind === "wallet" ? session.address : null;
+  const { balance } = usePlayDollars(addr);
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const anchor = useRef<HTMLDivElement>(null);
@@ -33,8 +37,7 @@ export function AccountMenu({ onTransfer }: { onTransfer?(d: "deposit" | "withdr
     };
   }, [open]);
 
-  if (session.kind !== "wallet") return null;
-  const addr = session.address;
+  if (session.kind !== "wallet" || !addr) return null;
   const avatarId = avatarIdFor(addr);
 
   const copy = () => {
@@ -50,8 +53,8 @@ export function AccountMenu({ onTransfer }: { onTransfer?(d: "deposit" | "withdr
 
   return (
     <div className="menu-anchor" ref={anchor}>
-      <button className="btn row" onClick={() => setOpen(!open)} aria-label="Account" aria-expanded={open}>
-        <Avatar id={avatarId} size={22} />
+      <button type="button" className="btn small row" onClick={() => setOpen(!open)} aria-label="Account" aria-expanded={open}>
+        <Avatar id={avatarId} size={20} />
         <span className="mono small">{shortAddr(addr)}</span>
       </button>
       {open && (
@@ -60,30 +63,40 @@ export function AccountMenu({ onTransfer }: { onTransfer?(d: "deposit" | "withdr
             <div className="row">
               <Avatar id={avatarId} size={34} />
               <div>
-                <div>{session.walletName}</div>
+                <div style={{ fontWeight: 600 }}>{session.walletName}</div>
                 <div className="mono small muted">{shortAddr(addr)}</div>
               </div>
             </div>
             <div className="row">
-              <button className="btn small" onClick={copy}>{copied ? "Copied" : "Copy"}</button>
-              <button className="btn small" onClick={() => { setOpen(false); disconnect(); }}>Disconnect</button>
+              <button type="button" className="btn small" onClick={copy}>{copied ? "Copied" : "Copy"}</button>
+              <button type="button" className="btn small" onClick={() => { setOpen(false); disconnect(); }}>Disconnect</button>
             </div>
           </div>
 
           <hr />
-          <div className="stat"><span className="k">Trading collateral</span><span className="v">${fmtUsd(account.phoenixUsdc)}</span></div>
-          <div className="stat"><span className="k">Wallet USDC</span><span className="v">${fmtUsd(account.walletUsdc)}</span></div>
-          <div className="stat"><span className="k">Wallet SOL</span><span className="v">{account.walletSol.toFixed(4)} SOL</span></div>
+          <div className="stat">
+            <span className="k">{cfg.cluster === "devnet" ? "Play dollars" : "Wallet USDC"}</span>
+            <span className="v">${fmtUsdc(balance)}</span>
+          </div>
 
-          {onTransfer && (
-            <div className="row" style={{ marginTop: 10 }}>
-              <button className="btn small primary" onClick={() => { setOpen(false); onTransfer("deposit"); }}>Deposit</button>
-              <button className="btn small" onClick={() => { setOpen(false); onTransfer("withdraw"); }}>Withdraw</button>
-            </div>
+          {cfg.cluster === "devnet" && onOpenFaucet && (
+            <button
+              type="button"
+              className="btn small primary wide"
+              style={{ marginTop: 10 }}
+              onClick={() => {
+                setOpen(false);
+                onOpenFaucet();
+              }}
+            >
+              Get Free $1,000 Play Dollars
+            </button>
           )}
 
           <div className="small muted" style={{ marginTop: 10 }}>
-            <a href={`https://solscan.io/account/${addr}`} target="_blank" rel="noreferrer">View on Solscan ↗</a>
+            <a href={solscanUrl(cfg.cluster, "account", addr)} target="_blank" rel="noreferrer">
+              View wallet on Solscan
+            </a>
           </div>
         </div>
       )}

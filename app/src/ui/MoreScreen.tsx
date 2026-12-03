@@ -1,25 +1,54 @@
 import type { Tab } from "../App";
+import { useConfig } from "../config/context";
 
-const ROWS: { tab: Tab; label: string; text: string }[] = [
-  { tab: "explore", label: "Explore", text: "Live minutes and verified Solana fills" },
-  { tab: "bots", label: "Bots", text: "Mine with your own Solana bot" },
-  { tab: "tokenomics", label: "Tokenomics", text: "5M supply cap, mining, the vault, and buybacks" },
-];
+export function MoreScreen({
+  onTab,
+  onOpenSwap,
+  onOpenFaucet,
+}: {
+  onTab(t: Tab): void;
+  onOpenSwap(): void;
+  onOpenFaucet(): void;
+}) {
+  const cfg = useConfig();
 
-export function MoreScreen({ onTab }: { onTab(t: Tab): void }) {
   return (
-    <section>
+    <section className="detail-wrap">
       <h1 className="page-title">More</h1>
-      {ROWS.map((r) => (
-        <button key={r.tab} className="more-row" onClick={() => onTab(r.tab)}>
+      {cfg.cluster === "devnet" && (
+        <button type="button" className="more-row" onClick={onOpenFaucet}>
           <span>
-            <strong>{r.label}</strong>
+            <strong>Get Free $1,000 Play Dollars</strong>
             <br />
-            <span className="muted small">{r.text}</span>
+            <span className="muted small">Claim free Devnet dollars to test creating and joining bets</span>
           </span>
           <span className="muted" aria-hidden="true">›</span>
         </button>
-      ))}
+      )}
+      <button type="button" className="more-row" onClick={onOpenSwap}>
+        <span>
+          <strong>Swap HLO</strong>
+          <br />
+          <span className="muted small">Buy or sell HLO against USDC on Solana</span>
+        </span>
+        <span className="muted" aria-hidden="true">›</span>
+      </button>
+      <button type="button" className="more-row" onClick={() => onTab("explore")}>
+        <span>
+          <strong>Explore</strong>
+          <br />
+          <span className="muted small">Published reward rounds and verified Solana Merkle proofs</span>
+        </span>
+        <span className="muted" aria-hidden="true">›</span>
+      </button>
+      <button type="button" className="more-row" onClick={() => onTab("tokenomics")}>
+        <span>
+          <strong>Tokenomics</strong>
+          <br />
+          <span className="muted small">5M supply cap, loser rewards, the vault, and hourly buyback burns</span>
+        </span>
+        <span className="muted" aria-hidden="true">›</span>
+      </button>
     </section>
   );
 }

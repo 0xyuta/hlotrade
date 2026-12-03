@@ -1,4 +1,4 @@
-import { parseTableCsv, type FeeRow } from "@hlo/calc";
+import { parseEpochTableCsv, parseTableCsv, WEIGHT_SCALE, type FeeRow } from "@hlo/calc";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useConfig } from "../../config/context";
 import { fetchCheckpointFile, fetchLatestFile, type CheckpointFile, type LatestFile } from "../../rewards/files";
@@ -36,9 +36,9 @@ export function groupMinuteRows(rows: readonly FeeRow[], poppedMinutes: Readonly
     });
 }
 
-function fmtMinuteClock(launchTime: bigint | null, minute: number): string {
+function fmtRoundClock(launchTime: bigint | null, epochSeconds: bigint, index: number): string {
   if (!launchTime || launchTime <= 0n) return "";
-  const ms = Number(launchTime + BigInt(minute) * 60n) * 1000;
+  const ms = Number(launchTime + BigInt(index) * epochSeconds) * 1000;
   return new Date(ms).toISOString().slice(0, 16).replace("T", " ") + " UTC";
 }
 
@@ -47,10 +47,11 @@ export function ExploreScreen() {
   const [latest, setLatest] = useState<LatestFile | null>(null);
   const [viewed, setViewed] = useState<CheckpointFile | null>(null);
   const [launchTime, setLaunchTime] = useState<bigint | null>(null);
+  const [epochSeconds, setEpochSeconds] = useState<bigint>(300n);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [lookupInput, setLookupInput] = useState("");
-  const [expandedMinute, setExpandedMinute] = useState<number | null>(null);
+  const [expandedRound, setExpandedRound] = useState<number | null>(null);
 
   const loadLatest = useCallback(async () => {
     setLoading(true);
@@ -67,7 +68,8 @@ export function ExploreScreen() {
       ]);
       setLatest(file);
       setViewed(file);
-      setLaunchTime(chain?.config?.launchTime ?? null);
+      setLaunchTime(chain?.config?.epochLaunchTime ?? (file?.epochLaunchTime ? BigInt(file.epochLaunchTime) : null));
+      setEpochSeconds(chain?.config?.epochSeconds ?? (file?.epochSeconds ? BigInt(file.epochSeconds) : 300n));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not load checkpoint data.");
     } finally {
@@ -87,33 +89,42 @@ export function ExploreScreen() {
     setError(null);
     try {
       const cp = await fetchCheckpointFile(cfg.rewardsBase, m);
-      if (!cp) setError(`No published checkpoint found for minute #${m}.`);
+      if (!cp) setError(`No published record found for round #${m}.`);
       else setViewed(cp);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Checkpoint lookup failed.");
+      setError(err instanceof Error ? err.message : "Round lookup failed.");
     } finally {
       setLoading(false);
     }
   }
 
-  const poppedMinutes = useMemo(() => new Set((latest?.pops ?? []).map((p) => p.minute)), [latest]);
-  const minutes = useMemo(() => {
+  const poppedRounds = useMemo(() => new Set((latest?.pops ?? []).map((p) => p.epoch)), [latest]);
+  const summaries = useMemo(() => {
     if (!viewed || !viewed.table.trim()) return [];
     try {
-      return groupMinuteRows(parseTableCsv(viewed.table), poppedMinutes);
+      if (viewed.table.startsWith("epoch,user,weight")) {
+        const epochRows = parseEpochTableCsv(viewed.table);
+        const asFeeRows: FeeRow[] = epochRows.map((r) => ({
+          minute: r.epoch,
+          user: r.user,
+          fee: r.weight / WEIGHT_SCALE,
+        }));
+        return groupMinuteRows(asFeeRows, poppedRounds);
+      }
+      return groupMinuteRows(parseTableCsv(viewed.table), poppedRounds);
     } catch {
       return [];
     }
-  }, [viewed, poppedMinutes]);
+  }, [viewed, poppedRounds]);
 
   return (
     <>
       <section className="card">
         <div className="row between wrap" style={{ marginBottom: 8 }}>
           <div>
-            <h2 className="card-h" style={{ margin: 0 }}>Explore</h2>
+            <h2 className="card-h" style={{ margin: 0 }}>Explore on-chain records</h2>
             <p className="card-sub" style={{ margin: "4px 0 0" }}>
-              Published Solana reward checkpoints and per-minute counted Flight fees. Every checkpoint matches the SHA-256 Merkle root settled on-chain.
+              Published Solana reward rounds and verified Merkle roots. Every round matches the SHA-256 root settled on-chain.
             </p>
           </div>
           <form className="row" onSubmit={(e) => void onLookup(e)}>
@@ -121,8 +132,8 @@ export function ExploreScreen() {
               className="input"
               style={{ width: 130, padding: "7px 10px" }}
               inputMode="numeric"
-              placeholder="Minute #"
-              aria-label="Lookup checkpoint minute"
+              placeholder="Round #"
+              aria-label="Lookup reward round"
               value={lookupInput}
               onChange={(e) => setLookupInput(e.target.value)}
             />
@@ -141,81 +152,83 @@ export function ExploreScreen() {
         {error && <p className="error" style={{ marginTop: 10 }}>{error}</p>}
 
         {loading ? (
-          <p className="muted">Loading checkpoint data…</p>
+          <p className="muted">Loading on-chain round data…</p>
         ) : !viewed ? (
           <p className="note" style={{ margin: "10px 0 0" }}>
-            No Solana checkpoints have been published yet. Once trading activity is indexed and settled, each active minute appears here.
+            No reward rounds published yet. Once bets settle, each completed round appears here.
           </p>
         ) : (
-          <>
-            <div className="grid2" style={{ marginTop: 10 }}>
-              <div>
-                <div className="stat">
-                  <span className="k">Through minute</span>
-                  <span className="v">#{viewed.throughMinute}</span>
-                </div>
-                <div className="stat">
-                  <span className="k">Reference slot</span>
-                  <span className="v">
-                    <a href={solscanUrl(cfg.cluster, "block", viewed.refSlot)} target="_blank" rel="noreferrer">
-                      {viewed.refSlot}
-                    </a>
-                  </span>
-                </div>
+          <div className="grid2" style={{ marginTop: 10 }}>
+            <div>
+              <div className="stat">
+                <span className="k">Latest round</span>
+                <span className="v">#{viewed.epoch}</span>
               </div>
-              <div>
-                <div className="stat">
-                  <span className="k">Total entitled</span>
-                  <span className="v">{fmtHlo(BigInt(viewed.totalEntitled), 4)} HLO</span>
-                </div>
-                <div className="stat">
-                  <span className="k">Merkle root</span>
-                  <span className="v mono">{shortAddr(viewed.root)}</span>
-                </div>
+              <div className="stat">
+                <span className="k">Reference slot</span>
+                <span className="v">
+                  <a href={solscanUrl(cfg.cluster, "block", viewed.refSlot)} target="_blank" rel="noreferrer">
+                    {viewed.refSlot}
+                  </a>
+                </span>
               </div>
             </div>
-          </>
+            <div>
+              <div className="stat">
+                <span className="k">Total HLO entitled</span>
+                <span className="v">{fmtHlo(BigInt(viewed.totalEntitled), 4)} HLO</span>
+              </div>
+              <div className="stat">
+                <span className="k">Merkle root</span>
+                <span className="v mono">{shortAddr(viewed.root)}</span>
+              </div>
+            </div>
+          </div>
         )}
       </section>
 
       {viewed && (
         <section className="card">
-          <h3 className="card-h">Minutes in checkpoint #{viewed.throughMinute}</h3>
-          {minutes.length === 0 ? (
-            <p className="note" style={{ margin: 0 }}>No active fills in this checkpoint slice.</p>
+          <h3 className="card-h">Activity in round #{viewed.epoch}</h3>
+          {summaries.length === 0 ? (
+            <p className="note" style={{ margin: 0 }}>No settled bet losses in this round (0 HLO emitted).</p>
           ) : (
             <div className="scroll-x">
               <table className="table cards">
                 <thead>
                   <tr>
-                    <th>Minute</th>
-                    <th className="num">Traders</th>
-                    <th className="num">Counted fees</th>
+                    <th>Round</th>
+                    <th className="num">Wallets</th>
+                    <th className="num">Fee weight</th>
                     <th className="num">Emission</th>
                     <th className="num">Details</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {minutes.map((m) => {
-                    const isOpen = expandedMinute === m.minute;
-                    const clock = fmtMinuteClock(launchTime, m.minute);
+                  {summaries.map((m) => {
+                    const isOpen = expandedRound === m.minute;
+                    const clock = fmtRoundClock(launchTime, epochSeconds, m.minute);
+                    const emittedLabel =
+                      viewed.eBound !== undefined
+                        ? `${fmtHlo(BigInt(viewed.eBound), 2)} HLO (+${fmtHlo(BigInt(viewed.vaultBound ?? "0"), 2)} vault)`
+                        : "Model A Smooth";
                     return (
                       <tr key={m.minute}>
-                        <td data-label="Minute" className="card-title">
+                        <td data-label="Round" className="card-title">
                           <span className="mono">#{m.minute}</span>
                           {m.popped && <span className="pill pill-good pill-pop">Vault popped</span>}
                           {clock && <span className="muted small minute-clock">{clock}</span>}
                         </td>
-                        <td data-label="Traders" className="num">{m.traders}</td>
-                        <td data-label="Counted fees" className="num">${fmtFeeUnits(m.totalFee)}</td>
-                        <td data-label="Emission" className="num">1.00 HLO (+0.10 vault)</td>
+                        <td data-label="Wallets" className="num">{m.traders}</td>
+                        <td data-label="Fee weight" className="num">${fmtFeeUnits(m.totalFee)}</td>
+                        <td data-label="Emission" className="num">{emittedLabel}</td>
                         <td data-label="Details" className="num card-actions">
                           <button
                             type="button"
                             className="btn small"
-                            onClick={() => setExpandedMinute(isOpen ? null : m.minute)}
+                            onClick={() => setExpandedRound(isOpen ? null : m.minute)}
                           >
-                            {isOpen ? "Hide traders" : `Show ${m.traders}`}
+                            {isOpen ? "Hide wallets" : `Show ${m.traders}`}
                           </button>
                         </td>
                       </tr>
@@ -226,18 +239,18 @@ export function ExploreScreen() {
             </div>
           )}
 
-          {expandedMinute !== null && (() => {
-            const chosen = minutes.find((m) => m.minute === expandedMinute);
+          {expandedRound !== null && (() => {
+            const chosen = summaries.find((m) => m.minute === expandedRound);
             if (!chosen) return null;
             return (
               <div style={{ marginTop: 14 }}>
-                <h4 className="card-h" style={{ fontSize: 14 }}>Traders in minute #{chosen.minute}</h4>
+                <h4 className="card-h" style={{ fontSize: 14 }}>Loser weights in round #{chosen.minute}</h4>
                 <div className="scroll-x">
                   <table className="table">
                     <thead>
                       <tr>
-                        <th>Trader</th>
-                        <th className="num">Counted fee</th>
+                        <th>Wallet</th>
+                        <th className="num">Fee weight</th>
                         <th className="num">Share</th>
                       </tr>
                     </thead>

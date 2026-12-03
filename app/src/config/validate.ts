@@ -23,10 +23,12 @@ export interface AppConfig {
   builder: string;
   builderFeeBps: number;
   programId: string;
+  betsProgramId: string;
   hloMint: string;
   usdcMint: string;
   rewardsBase: string;
   jupiterApi: string;
+  appOrigin: string;
   popOdds: number;
   withdrawEnabled: boolean;
   raydiumPool?: RaydiumPoolAppConfig;
@@ -89,8 +91,13 @@ export function validateConfig(raw: unknown): ValidateResult {
   if (!isHttpUrlOrPath(obj.jupiterApi)) return { kind: "invalid", reason: "jupiterApi must be an http(s) URL or /api path" };
   if (!isPubkey(obj.builder)) return { kind: "invalid", reason: "builder must be a valid Solana pubkey" };
   if (!isPubkey(obj.programId)) return { kind: "invalid", reason: "programId must be a valid Solana pubkey" };
+  if (!isPubkey(obj.betsProgramId)) return { kind: "invalid", reason: "betsProgramId must be a valid Solana pubkey" };
   if (!isPubkey(obj.hloMint)) return { kind: "invalid", reason: "hloMint must be a valid Solana pubkey" };
   if (!isPubkey(obj.usdcMint)) return { kind: "invalid", reason: "usdcMint must be a valid Solana pubkey" };
+
+  const appOrigin = typeof obj.appOrigin === "string" && isHttpUrl(obj.appOrigin)
+    ? obj.appOrigin.replace(/\/$/, "")
+    : "https://app.hlotrade.xyz";
 
   const builderFeeBps = Number(obj.builderFeeBps);
   if (!Number.isInteger(builderFeeBps) || builderFeeBps < 0 || builderFeeBps > 10) {
@@ -115,10 +122,12 @@ export function validateConfig(raw: unknown): ValidateResult {
       builder: obj.builder,
       builderFeeBps,
       programId: obj.programId,
+      betsProgramId: obj.betsProgramId,
       hloMint: obj.hloMint,
       usdcMint: obj.usdcMint,
       rewardsBase: obj.rewardsBase,
       jupiterApi: obj.jupiterApi,
+      appOrigin,
       popOdds,
       withdrawEnabled: obj.withdrawEnabled,
       raydiumPool: obj.raydiumPool as RaydiumPoolAppConfig | undefined,

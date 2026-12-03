@@ -96,11 +96,11 @@ describe("OrderForm UX & Worker guardrails", () => {
       REGISTRY: {} as never,
       HLO_NETWORK: "solana",
     };
-    const blocked = await handle(new Request("https://sol.hlotrade.xyz/"), env, { country: "US" });
+    const blocked = await handle(new Request("https://app.hlotrade.xyz/"), env, { country: "US" });
     expect(blocked.status).toBe(451);
     expect(blocked.headers.get("X-Frame-Options")).toBe("DENY");
 
-    const ok = await handle(new Request("https://sol.hlotrade.xyz/"), env, { country: "JP" });
+    const ok = await handle(new Request("https://app.hlotrade.xyz/"), env, { country: "JP" });
     expect(ok.status).toBe(200);
     expect(ok.headers.get("X-Content-Type-Options")).toBe("nosniff");
   });

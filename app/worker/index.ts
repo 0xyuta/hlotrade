@@ -1,4 +1,11 @@
 import { isBlocked } from "../src/geo/blocked.js";
+import {
+  DEFAULT_PUBLIC_ORIGIN,
+  handleActionsManifest,
+  handleBetAction,
+  injectBetOgMeta,
+  loadBetSummaryForWorker,
+} from "./actions.js";
 import type { Cf, Env } from "./env.js";
 import { handleDevnetFaucet } from "./faucet.js";
 import { withSecurityHeaders } from "./headers.js";
@@ -6,7 +13,7 @@ import { handleJupiterProxy } from "./jupiter.js";
 
 const BLOCKED_PAGE =
   '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>HLO</title></head>' +
-  '<body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#0E1219;color:#F3F6F9;font-family:system-ui,sans-serif">' +
+  '<body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#F6F8FA;color:#0F172A;font-family:system-ui,sans-serif">' +
   "<p>HLO is not available in your region.</p></body></html>";
 
 const api = (status: number, error: string) =>
@@ -16,6 +23,8 @@ const api = (status: number, error: string) =>
   });
 
 const SAFE_R2_KEY_RE = /^[a-z0-9/_-]+\.json$/i;
+const BET_PAGE_RE = /^\/bet\/([1-9]\d{0,17})\/?$/;
+const ACTION_BET_RE = /^\/api\/actions\/bet\/([^/]+)\/?$/;
 
 async function serveRewardsObject(pathname: string, env: Env): Promise<Response> {
   const key = pathname.slice("/rewards/".length);
@@ -26,7 +35,7 @@ async function serveRewardsObject(pathname: string, env: Env): Promise<Response>
   if (!obj || !obj.body) return api(404, "Not found.");
   const headers = new Headers();
   headers.set("content-type", obj.httpMetadata?.contentType || "application/json");
-  const immutable = key.includes("/checkpoints/");
+  const immutable = key.includes("/checkpoints/") || key.includes("/epochs/");
   headers.set("cache-control", immutable ? "public, max-age=31536000, immutable" : "no-store");
   const body =
     obj.httpMetadata?.contentEncoding === "gzip"
@@ -36,6 +45,20 @@ async function serveRewardsObject(pathname: string, env: Env): Promise<Response>
 }
 
 export async function handle(request: Request, env: Env, cf: Cf | undefined): Promise<Response> {
+  const url = new URL(request.url);
+
+  // Solana Actions v2 (Blinks) manifest & endpoints carry required CORS + X-Action headers
+  if (url.pathname === "/actions.json") {
+    return handleActionsManifest(request);
+  }
+  const actionMatch = ACTION_BET_RE.exec(url.pathname);
+  if (actionMatch) {
+    if (request.method !== "OPTIONS" && isBlocked(cf?.country, cf?.regionCode)) {
+      return withSecurityHeaders(api(451, "HLO is not available in your region."));
+    }
+    return handleBetAction(request, actionMatch[1], env);
+  }
+
   if (isBlocked(cf?.country, cf?.regionCode)) {
     return withSecurityHeaders(
       new Response(BLOCKED_PAGE, {
@@ -44,7 +67,7 @@ export async function handle(request: Request, env: Env, cf: Cf | undefined): Pr
       }),
     );
   }
-  const url = new URL(request.url);
+
   if (url.pathname.startsWith("/rewards/")) {
     if (request.method !== "GET" && request.method !== "HEAD") {
       return withSecurityHeaders(api(405, "Method not allowed."));
@@ -65,10 +88,38 @@ export async function handle(request: Request, env: Env, cf: Cf | undefined): Pr
       Response.redirect(`https://${url.hostname.slice("www.".length)}${url.pathname}${url.search}`, 301),
     );
   }
+
+  // Dynamic Open Graph / Twitter Card meta injection for shared `/bet/:id` links
+  const betMatch = BET_PAGE_RE.exec(url.pathname);
+  if (betMatch && (request.method === "GET" || request.method === "HEAD")) {
+    const indexRes = await env.ASSETS.fetch(
+      new Request(new URL("/", url), { method: request.method, headers: request.headers }),
+    );
+    if (request.method === "GET" && indexRes.ok) {
+      try {
+        const bet = await loadBetSummaryForWorker(BigInt(betMatch[1]), env);
+        if (bet) {
+          const html = await indexRes.text();
+          const origin = env.PUBLIC_ORIGIN?.trim() || DEFAULT_PUBLIC_ORIGIN;
+          const rewritten = injectBetOgMeta(html, bet, origin);
+          const headers = new Headers(indexRes.headers);
+          headers.set("content-type", "text/html; charset=utf-8");
+          headers.set("cache-control", "no-store");
+          return withSecurityHeaders(new Response(rewritten, { status: 200, headers }));
+        }
+      } catch {
+        // Fall back to base SPA HTML if R2/RPC lookup fails
+      }
+    }
+    return withSecurityHeaders(indexRes);
+  }
+
   const res = await env.ASSETS.fetch(request);
   if (res.status === 404 && (request.method === "GET" || request.method === "HEAD")) {
     void res.body?.cancel().catch(() => undefined);
-    return withSecurityHeaders(await env.ASSETS.fetch(new Request(new URL("/", url), request)));
+    return withSecurityHeaders(
+      await env.ASSETS.fetch(new Request(new URL("/", url), { method: request.method, headers: request.headers })),
+    );
   }
   return withSecurityHeaders(res);
 }

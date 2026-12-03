@@ -17,10 +17,12 @@
       "vars": {
         "HLO_NETWORK": "devnet",
         "DEVNET_USDC_MINT": "BnqRtDAgphc1FbyKAR2taC1gC12xZ7SJRUNjP5hnyXZf",
-        "DEVNET_RPC_URL": "https://solana-devnet.api.onfinality.io/public"
+        "DEVNET_RPC_URL": "https://solana-devnet.api.onfinality.io/public",
+        "DEVNET_BETS_PROGRAM_ID": "BV3VGoncgGL7k48M9N4MnTSdx5wskMiR7Prsy8tsvTwK",
+        "PUBLIC_ORIGIN": "https://app.hlotrade.xyz"
       },
       "r2_buckets": [{ "binding": "REGISTRY", "bucket_name": "hlo-solana" }],
-      "routes": [{ "pattern": "sol.hlotrade.xyz", "custom_domain": true }],
+      "routes": [{ "pattern": "app.hlotrade.xyz", "custom_domain": true }],
       "workers_dev": false,
       "preview_urls": false
     }

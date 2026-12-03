@@ -1,0 +1,723 @@
+import { useMemo, useState } from "react";
+import { address, type Address } from "@solana/kit";
+import { betShareUrl, fmtUsdChip, usePlayDollars } from "../../bets/useBets";
+import { useConfig } from "../../config/context";
+import type { MarketCategory } from "../../phoenix/categories";
+import { usePhoenix } from "../../phoenix/PhoenixProvider";
+import {
+  BET_ACTION_CU,
+  buildCreateBetIx,
+  COMP_GTE,
+  COMP_LT,
+  fetchBetsConfig,
+  FORMAT_DUEL_1V1,
+  FORMAT_GROUP_POT,
+  MODE_CUSTOM_REFEREE,
+  MODE_PHOENIX_PRICE,
+  SIDE_NO,
+  SIDE_YES,
+} from "../../solana/betsProgram";
+import { solscanUrl } from "../../solana/hloProgram";
+import { useSession } from "../../wallet/session";
+import { friendlySolanaError } from "../../wallet/tx";
+import { CoinIcon } from "../CoinIcon";
+import { fmtPx, fmtUsdc } from "../format";
+import { Modal } from "../Modal";
+
+const BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+
+const FRIEND_IDEAS = [
+  "Lakers win tonight",
+  "Alex runs 5km this week",
+  "It rains here this weekend",
+  "Our team finishes on time",
+] as const;
+
+const DURATION_PRESETS = [
+  { label: "2 min (demo)", secs: 120 },
+  { label: "5 min (demo)", secs: 300 },
+  { label: "1 hour", secs: 3600 },
+  { label: "24 hours", secs: 86_400 },
+  { label: "1 week", secs: 7 * 86_400 },
+] as const;
+
+const FORFEIT_PRESETS = [
+  { label: "60s (demo)", secs: 60 },
+  { label: "12 hours", secs: 12 * 3600 },
+  { label: "24 hours", secs: 24 * 3600 },
+] as const;
+
+const STAKE_CHIPS = [5, 10, 25, 50] as const;
+
+const MARKET_CATS: { id: "all" | MarketCategory; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "crypto", label: "Crypto" },
+  { id: "equities", label: "US Stocks" },
+  { id: "commodities", label: "Gold & Oil" },
+  { id: "fx", label: "Currencies" },
+  { id: "pre-ipo", label: "Pre-IPO" },
+];
+
+function formatTargetDefault(px: number): string {
+  if (!Number.isFinite(px) || px <= 0) return "";
+  if (px >= 1000) return String(Math.round(px * 1.02));
+  if (px >= 10) return (px * 1.02).toFixed(2);
+  return (px * 1.02).toFixed(4);
+}
+
+export function CreateBetModal({
+  onClose,
+  onCreated,
+}: {
+  onClose(): void;
+  onCreated(betId: bigint): void;
+}) {
+  const cfg = useConfig();
+  const { session, wallets, connect, connecting, sendIxs } = useSession();
+  const { markets, price } = usePhoenix();
+  const user = session.kind === "wallet" ? session.address : null;
+  const { balance, faucetBusy, faucetMsg, claimFreeDollars, reload: reloadBalance } = usePlayDollars(user);
+
+  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [mode, setMode] = useState<"price" | "referee">("price");
+
+  // Step 1 — Live Price state
+  const [cat, setCat] = useState<"all" | MarketCategory>("all");
+  const [marketSearch, setMarketSearch] = useState("");
+  const [selectedSymbol, setSelectedSymbol] = useState("SOL");
+  const [comparator, setComparator] = useState<"gte" | "lt">("gte");
+  const [targetPriceText, setTargetPriceText] = useState("");
+  const [durationSecs, setDurationSecs] = useState<number>(300);
+
+  // Step 1 — With Friends state
+  const [customTitle, setCustomTitle] = useState("");
+  const [refCount, setRefCount] = useState<1 | 3>(1);
+  const [refInputs, setRefInputs] = useState<[string, string, string]>(["", "", ""]);
+  const [forfeitSecs, setForfeitSecs] = useState<number>(60);
+
+  // Step 2 — Format & Amount
+  const [format, setFormat] = useState<"duel" | "group">("duel");
+  const [creatorSide, setCreatorSide] = useState<"yes" | "no">("yes");
+  const [stakeText, setStakeText] = useState("10");
+
+  // Submit & Celebration state
+  const [submitting, setSubmitting] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [created, setCreated] = useState<{ betId: bigint; sig: string; title: string } | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const selectedMarket = useMemo(
+    () => markets.find((m) => m.symbol === selectedSymbol) ?? markets[0] ?? null,
+    [markets, selectedSymbol],
+  );
+  const livePx = selectedMarket ? (price(selectedMarket.symbol) ?? selectedMarket.markPx) : 0;
+
+  const filteredMarkets = useMemo(() => {
+    const q = marketSearch.trim().toLowerCase();
+    return markets
+      .filter((m) => cat === "all" || m.category === cat)
+      .filter((m) => !q || m.symbol.toLowerCase().includes(q) || m.name.toLowerCase().includes(q))
+      .slice(0, 24);
+  }, [markets, cat, marketSearch]);
+
+  const effectiveTargetStr = targetPriceText.trim() || formatTargetDefault(livePx);
+  const targetNum = Number(effectiveTargetStr);
+  const targetPrice1e6 = Number.isFinite(targetNum) && targetNum > 0 ? BigInt(Math.round(targetNum * 1_000_000)) : 0n;
+
+  const computedTitle =
+    mode === "price"
+      ? `${selectedSymbol} ${comparator === "gte" ? "above" : "below"} $${effectiveTargetStr || "—"}`
+      : customTitle.trim();
+
+  const stakeNum = Number(stakeText.trim());
+  const stakeMicro =
+    Number.isFinite(stakeNum) && stakeNum >= 1 ? BigInt(Math.round(stakeNum * 1_000_000)) : 0n;
+
+  const activeRefs = refInputs.slice(0, refCount).map((s) => s.trim());
+
+  function validateStep1(): string | null {
+    if (mode === "price") {
+      if (!selectedSymbol) return "Pick a market first.";
+      if (targetPrice1e6 <= 0n) return "Enter a target price above $0.";
+      return null;
+    }
+    if (!customTitle.trim()) return "Write a short question for your bet.";
+    if (customTitle.trim().length > 96) return "Keep the question under 96 characters.";
+    const seen = new Set<string>();
+    for (let i = 0; i < refCount; i++) {
+      const r = activeRefs[i];
+      if (!BASE58_RE.test(r)) return `Enter a valid Solana wallet address for Referee #${i + 1}.`;
+      if (user && r === user) return "You cannot be the referee for your own bet.";
+      if (seen.has(r)) return "Each referee wallet must be unique.";
+      seen.add(r);
+    }
+    return null;
+  }
+
+  function validateStep2(): string | null {
+    if (stakeMicro < 1_000_000n) return "Minimum bet amount is $1.";
+    return null;
+  }
+
+  function goNext() {
+    setErr(null);
+    if (step === 1) {
+      const problem = validateStep1();
+      if (problem) return setErr(problem);
+      setStep(2);
+      return;
+    }
+    if (step === 2) {
+      const problem = validateStep2();
+      if (problem) return setErr(problem);
+      setStep(3);
+    }
+  }
+
+  async function submitBet() {
+    setErr(null);
+    if (!user) {
+      setErr("Connect your wallet to create this bet.");
+      return;
+    }
+    const p1 = validateStep1();
+    if (p1) return setErr(p1);
+    const p2 = validateStep2();
+    if (p2) return setErr(p2);
+    if (stakeMicro > balance) {
+      setErr("Not enough play dollars in your wallet. Grab $1,000 free below!");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const betsCfg = await fetchBetsConfig(cfg.solanaRpc, cfg.betsProgramId);
+      if (!betsCfg) throw new Error("Bets program is not initialized on this network.");
+      const nextBetId = betsCfg.nextBetId;
+      const nowSec = BigInt(Math.floor(Date.now() / 1000));
+      const lockOffset =
+        format === "duel"
+          ? BigInt(Math.max(45, Math.min(durationSecs - 10, Math.floor(durationSecs * 0.85))))
+          : BigInt(Math.max(45, Math.min(durationSecs - 10, Math.floor(durationSecs * 0.8))));
+      const expiryTime = nowSec + BigInt(durationSecs);
+      const lockTime = nowSec + lockOffset <= expiryTime ? nowSec + lockOffset : expiryTime;
+
+      const ix = await buildCreateBetIx({
+        creator: address(user),
+        usdcMint: address(cfg.usdcMint),
+        programId: address(cfg.betsProgramId),
+        nextBetId,
+        format: format === "duel" ? FORMAT_DUEL_1V1 : FORMAT_GROUP_POT,
+        mode: mode === "price" ? MODE_PHOENIX_PRICE : MODE_CUSTOM_REFEREE,
+        creatorSide: creatorSide === "yes" ? SIDE_YES : SIDE_NO,
+        stake: stakeMicro,
+        title: computedTitle.slice(0, 96),
+        marketSymbol: mode === "price" ? selectedSymbol : "",
+        targetPrice1e6: mode === "price" ? targetPrice1e6 : 0n,
+        comparator: comparator === "gte" ? COMP_GTE : COMP_LT,
+        lockTime,
+        expiryTime,
+        forfeitWindowSecs: mode === "referee" ? BigInt(forfeitSecs) : 0n,
+        refereeTimeoutSecs: mode === "referee" ? BigInt(Math.max(forfeitSecs * 2, 3600)) : 0n,
+        referees: mode === "referee" ? (activeRefs.map((r) => address(r)) as Address[]) : [],
+      });
+
+      const sig = await sendIxs([ix], { computeUnits: BET_ACTION_CU });
+      await reloadBalance();
+      setCreated({ betId: nextBetId, sig, title: computedTitle.slice(0, 96) });
+    } catch (e) {
+      setErr(friendlySolanaError(e));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  // Celebration screen right after creation!
+  if (created) {
+    const link = betShareUrl(cfg.appOrigin, created.betId);
+    const opp = creatorSide === "yes" ? "NO" : "YES";
+    const tweetText = encodeURIComponent(
+      `I just put ${fmtUsdChip(stakeMicro)} on ${creatorSide.toUpperCase()}: "${created.title}". Take ${opp} here — win the pot, or earn HLO! ${link}`,
+    );
+
+    return (
+      <Modal title="Bet Ready! Send This Link to Your Friend" onClose={() => onCreated(created.betId)}>
+        <div className="celebrate-card">
+          <div className="celebrate-badge">Locked in on Solana</div>
+          <h3 style={{ margin: "6px 0 4px", fontSize: 19 }}>{created.title}</h3>
+          <p className="muted" style={{ margin: "0 0 14px" }}>
+            You backed <strong>{creatorSide.toUpperCase()}</strong> with <strong>{fmtUsdChip(stakeMicro)}</strong>. Share this link in iMessage, WhatsApp, Telegram, or X so your friend can take {opp}.
+          </p>
+
+          <div className="share-link-box">
+            <span className="mono small break">{link}</span>
+            <button
+              type="button"
+              className="btn primary small"
+              onClick={() => {
+                void navigator.clipboard?.writeText(link);
+                setCopied(true);
+                setTimeout(() => setCopied(false), 2000);
+              }}
+            >
+              {copied ? "Copied!" : "Copy Link"}
+            </button>
+          </div>
+
+          <div className="row wrap" style={{ marginTop: 14 }}>
+            <a
+              className="btn"
+              style={{ flex: 1 }}
+              href={`https://x.com/intent/tweet?text=${tweetText}`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              Share on X
+            </a>
+            <button
+              type="button"
+              className="btn primary"
+              style={{ flex: 1 }}
+              onClick={() => onCreated(created.betId)}
+            >
+              Open Bet Page
+            </button>
+          </div>
+
+          <p className="muted small" style={{ marginTop: 12, marginBottom: 0 }}>
+            <a href={solscanUrl(cfg.cluster, "tx", created.sig)} target="_blank" rel="noreferrer">
+              View transaction receipt
+            </a>
+          </p>
+        </div>
+      </Modal>
+    );
+  }
+
+  const duelTotalPot = stakeMicro * 2n;
+  const duelWinnerTakes = (duelTotalPot * 98n) / 100n;
+  const lowBalance = Boolean(user && stakeMicro > 0n && balance < stakeMicro);
+
+  return (
+    <Modal title="Start a Bet" onClose={onClose} className="modal-wide">
+      <div className="wizard-steps" aria-label={`Step ${step} of 3`}>
+        {[1, 2, 3].map((n) => (
+          <div key={n} className={`wizard-step ${step === n ? "on" : step > n ? "done" : ""}`}>
+            <span className="wizard-dot">{n}</span>
+            <span>{n === 1 ? "Pick your bet" : n === 2 ? "Format & amount" : "Review & create"}</span>
+          </div>
+        ))}
+      </div>
+
+      {step === 1 && (
+        <div className="wizard-body">
+          <div className="choice-grid">
+            <button
+              type="button"
+              className={`choice-card ${mode === "price" ? "on" : ""}`}
+              onClick={() => {
+                setMode("price");
+                setErr(null);
+              }}
+            >
+              <strong>Bet on a Live Price</strong>
+              <span className="muted small">Crypto, US stocks, gold &amp; more. Auto-settled automatically.</span>
+            </button>
+            <button
+              type="button"
+              className={`choice-card ${mode === "referee" ? "on" : ""}`}
+              onClick={() => {
+                setMode("referee");
+                setErr(null);
+              }}
+            >
+              <strong>Bet on Anything With Friends</strong>
+              <span className="muted small">Sports, fitness, group dares. Settled by handshake or a trusted referee.</span>
+            </button>
+          </div>
+
+          {mode === "price" ? (
+            <div className="wizard-section">
+              <div className="cat-pills" role="tablist" aria-label="Market categories">
+                {MARKET_CATS.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={cat === c.id}
+                    className={`cat-pill ${cat === c.id ? "on" : ""}`}
+                    onClick={() => setCat(c.id)}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+              <input
+                className="input sans-input"
+                placeholder="Search 115 live markets (SOL, BTC, NVDA, TSLA, GOLD…)"
+                value={marketSearch}
+                onChange={(e) => setMarketSearch(e.target.value)}
+                style={{ marginBottom: 8 }}
+              />
+              <div className="market-chip-grid">
+                {filteredMarkets.map((m) => {
+                  const p = price(m.symbol) ?? m.markPx;
+                  const active = selectedSymbol === m.symbol;
+                  return (
+                    <button
+                      key={m.symbol}
+                      type="button"
+                      className={`market-chip ${active ? "on" : ""}`}
+                      onClick={() => {
+                        setSelectedSymbol(m.symbol);
+                        setTargetPriceText(formatTargetDefault(p));
+                      }}
+                    >
+                      <CoinIcon coin={m.symbol} logoUri={m.logoUri} size={20} />
+                      <span className="market-chip-sym">{m.symbol}</span>
+                      <span className="mono small muted">${fmtPx(p)}</span>
+                    </button>
+                  );
+                })}
+                {filteredMarkets.length === 0 && (
+                  <p className="muted small" style={{ margin: "6px 0" }}>
+                    {markets.length === 0 ? "Loading live prices…" : "No markets match your search."}
+                  </p>
+                )}
+              </div>
+
+              <div className="grid2" style={{ marginTop: 12 }}>
+                <div className="field">
+                  <label>Will {selectedSymbol} finish…</label>
+                  <div className="seg">
+                    <button
+                      type="button"
+                      className={comparator === "gte" ? "on" : ""}
+                      onClick={() => setComparator("gte")}
+                    >
+                      Above / Equal
+                    </button>
+                    <button
+                      type="button"
+                      className={comparator === "lt" ? "on" : ""}
+                      onClick={() => setComparator("lt")}
+                    >
+                      Below
+                    </button>
+                  </div>
+                </div>
+                <div className="field">
+                  <label htmlFor="target-price-input">
+                    Target price ($) {livePx > 0 ? `· now $${fmtPx(livePx)}` : ""}
+                  </label>
+                  <input
+                    id="target-price-input"
+                    className="input"
+                    inputMode="decimal"
+                    placeholder={formatTargetDefault(livePx) || "150"}
+                    value={targetPriceText}
+                    onChange={(e) => setTargetPriceText(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="field" style={{ marginTop: 4 }}>
+                <label>When does it end?</label>
+                <div className="row wrap">
+                  {DURATION_PRESETS.map((d) => (
+                    <button
+                      key={d.secs}
+                      type="button"
+                      className={`chip-btn ${durationSecs === d.secs ? "on" : ""}`}
+                      onClick={() => setDurationSecs(d.secs)}
+                    >
+                      {d.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="wizard-section">
+              <div className="field">
+                <label htmlFor="friend-question-input">What are you betting on? (max 96 characters)</label>
+                <input
+                  id="friend-question-input"
+                  className="input sans-input"
+                  maxLength={96}
+                  placeholder="Lakers win tonight"
+                  value={customTitle}
+                  onChange={(e) => setCustomTitle(e.target.value)}
+                />
+                <div className="row wrap" style={{ marginTop: 6 }}>
+                  {FRIEND_IDEAS.map((idea) => (
+                    <button
+                      key={idea}
+                      type="button"
+                      className="chip-btn"
+                      onClick={() => setCustomTitle(idea)}
+                    >
+                      {idea}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="field" style={{ marginTop: 12 }}>
+                <label>Trusted friend (Referee)</label>
+                <p className="muted small" style={{ margin: "0 0 6px" }}>
+                  Only steps in if you disagree — referees can&apos;t join the bet.
+                </p>
+                <div className="seg" style={{ marginBottom: 8, maxWidth: 260 }}>
+                  <button type="button" className={refCount === 1 ? "on" : ""} onClick={() => setRefCount(1)}>
+                    1 Referee
+                  </button>
+                  <button type="button" className={refCount === 3 ? "on" : ""} onClick={() => setRefCount(3)}>
+                    3 Referees (2 of 3)
+                  </button>
+                </div>
+                {Array.from({ length: refCount }, (_, i) => (
+                  <input
+                    key={i}
+                    className="input"
+                    style={{ marginBottom: 6 }}
+                    placeholder={`Referee #${i + 1} Solana wallet address`}
+                    value={refInputs[i]}
+                    onChange={(e) => {
+                      const next: [string, string, string] = [...refInputs] as [string, string, string];
+                      next[i] = e.target.value;
+                      setRefInputs(next);
+                    }}
+                  />
+                ))}
+              </div>
+
+              <div className="grid2" style={{ marginTop: 6 }}>
+                <div className="field">
+                  <label>When does the event end?</label>
+                  <div className="row wrap">
+                    {DURATION_PRESETS.slice(0, 4).map((d) => (
+                      <button
+                        key={d.secs}
+                        type="button"
+                        className={`chip-btn ${durationSecs === d.secs ? "on" : ""}`}
+                        onClick={() => setDurationSecs(d.secs)}
+                      >
+                        {d.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="field">
+                  <label>Response timer if someone goes quiet</label>
+                  <div className="row wrap">
+                    {FORFEIT_PRESETS.map((f) => (
+                      <button
+                        key={f.secs}
+                        type="button"
+                        className={`chip-btn ${forfeitSecs === f.secs ? "on" : ""}`}
+                        onClick={() => setForfeitSecs(f.secs)}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {step === 2 && (
+        <div className="wizard-body">
+          <div className="field">
+            <label>How do you want to play?</label>
+            <div className="choice-grid">
+              <button
+                type="button"
+                className={`choice-card ${format === "duel" ? "on" : ""}`}
+                onClick={() => setFormat("duel")}
+              >
+                <strong>1-on-1 Bet</strong>
+                <span className="muted small">You put up an amount; one friend matches the exact other side.</span>
+              </button>
+              <button
+                type="button"
+                className={`choice-card ${format === "group" ? "on" : ""}`}
+                onClick={() => setFormat("group")}
+              >
+                <strong>Group Pool</strong>
+                <span className="muted small">Anyone in your group chat can back YES or NO for any amount ($1+).</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="field" style={{ marginTop: 12 }}>
+            <label>Which side are you taking?</label>
+            <div className="side-pick-grid">
+              <button
+                type="button"
+                className={`side-pick yes ${creatorSide === "yes" ? "on" : ""}`}
+                onClick={() => setCreatorSide("yes")}
+              >
+                <strong>YES</strong>
+                <span className="small">It happens</span>
+              </button>
+              <button
+                type="button"
+                className={`side-pick no ${creatorSide === "no" ? "on" : ""}`}
+                onClick={() => setCreatorSide("no")}
+              >
+                <strong>NO</strong>
+                <span className="small">It doesn&apos;t happen</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="field" style={{ marginTop: 12 }}>
+            <div className="row between">
+              <label htmlFor="bet-amount-input">Your amount ($)</label>
+              {user && <span className="muted small">Balance: ${fmtUsdc(balance)}</span>}
+            </div>
+            <div className="row wrap" style={{ marginBottom: 8 }}>
+              {STAKE_CHIPS.map((amt) => (
+                <button
+                  key={amt}
+                  type="button"
+                  className={`chip-btn ${stakeText === String(amt) ? "on" : ""}`}
+                  onClick={() => setStakeText(String(amt))}
+                >
+                  ${amt}
+                </button>
+              ))}
+            </div>
+            <input
+              id="bet-amount-input"
+              className="input"
+              inputMode="decimal"
+              placeholder="10"
+              value={stakeText}
+              onChange={(e) => setStakeText(e.target.value)}
+            />
+          </div>
+
+          {cfg.cluster === "devnet" && (!user || lowBalance || balance === 0n) && (
+            <div className="faucet-inline">
+              <div>
+                <strong>Need play dollars?</strong>
+                <p className="muted small" style={{ margin: "2px 0 0" }}>
+                  Get $1,000 free Devnet play dollars in 1 click.
+                </p>
+              </div>
+              {user ? (
+                <button
+                  type="button"
+                  className="btn small primary"
+                  disabled={faucetBusy}
+                  onClick={() => void claimFreeDollars()}
+                >
+                  {faucetBusy ? "Sending…" : "Get $1,000 free"}
+                </button>
+              ) : (
+                wallets[0] && (
+                  <button
+                    type="button"
+                    className="btn small primary"
+                    disabled={connecting}
+                    onClick={() => void connect(wallets[0])}
+                  >
+                    Connect wallet
+                  </button>
+                )
+              )}
+            </div>
+          )}
+          {faucetMsg && (
+            <p className={faucetMsg.kind === "ok" ? "success-box" : "error"} style={{ marginTop: 8 }}>
+              {faucetMsg.text}
+            </p>
+          )}
+        </div>
+      )}
+
+      {step === 3 && (
+        <div className="wizard-body">
+          <div className="review-card">
+            <div className="row between wrap" style={{ marginBottom: 6 }}>
+              <span className="pill pill-brand">{format === "duel" ? "1-on-1 Bet" : "Group Pool"}</span>
+              <span className="pill pill-plain">
+                {mode === "price" ? "Live Price (Auto)" : "Trusted Friend (Referee)"}
+              </span>
+            </div>
+            <h3 style={{ margin: "6px 0 10px", fontSize: 18 }}>{computedTitle}</h3>
+            <p className="review-summary">
+              {format === "duel"
+                ? `You're putting ${fmtUsdChip(stakeMicro)} on ${creatorSide.toUpperCase()}. Winner takes ${fmtUsdChip(duelWinnerTakes)} (2% fee). Unmatched bets refund 99%. If you lose, you still earn HLO.`
+                : `You're starting a Group Pool with ${fmtUsdChip(stakeMicro)} on ${creatorSide.toUpperCase()}. Winning side splits 98% of the pot (2% fee). One-sided pools refund 99%. Losers still earn HLO.`}
+            </p>
+            <div className="stat">
+              <span className="k">Your side</span>
+              <span className={`v ${creatorSide === "yes" ? "up" : "down"}`}>{creatorSide.toUpperCase()}</span>
+            </div>
+            <div className="stat">
+              <span className="k">Your stake</span>
+              <span className="v">{fmtUsdChip(stakeMicro)}</span>
+            </div>
+            <div className="stat">
+              <span className="k">Settles via</span>
+              <span className="v">{mode === "price" ? `Live ${selectedSymbol} price` : `${refCount} locked referee${refCount > 1 ? "s" : ""}`}</span>
+            </div>
+          </div>
+
+          {!user && (
+            <div className="faucet-inline" style={{ marginTop: 12 }}>
+              <span>Connect your Solana wallet to lock in this bet.</span>
+              {wallets.length > 0 ? (
+                <button
+                  type="button"
+                  className="btn small primary"
+                  disabled={connecting}
+                  onClick={() => void connect(wallets[0])}
+                >
+                  Connect {wallets[0].name}
+                </button>
+              ) : (
+                <span className="muted small">Install Solflare or Phantom</span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {err && <p className="error" style={{ marginTop: 10, marginBottom: 0 }}>{err}</p>}
+
+      <div className="row between" style={{ marginTop: 16 }}>
+        {step > 1 ? (
+          <button type="button" className="btn" disabled={submitting} onClick={() => setStep((s) => (s - 1) as 1 | 2)}>
+            Back
+          </button>
+        ) : (
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+        )}
+
+        {step < 3 ? (
+          <button type="button" className="btn primary" onClick={goNext}>
+            Continue
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="btn primary"
+            disabled={submitting || !user}
+            onClick={() => void submitBet()}
+          >
+            {submitting ? "Creating bet…" : `Lock ${fmtUsdChip(stakeMicro)} & Create Bet`}
+          </button>
+        )}
+      </div>
+    </Modal>
+  );
+}

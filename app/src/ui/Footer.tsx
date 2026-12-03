@@ -4,11 +4,7 @@ const GITHUB_URL = "https://github.com/0xyuta/hlotrade";
 export function Footer() {
   return (
     <footer className="footer">
-      <span>HLO on Solana · independent interface, not affiliated with any exchange</span>
-      <span>
-        TradingView Lightweight Charts™ Copyright (c) 2025 TradingView, Inc.{" "}
-        <a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">https://www.tradingview.com/</a>
-      </span>
+      <span>HLO on Solana · independent social bets interface, not affiliated with any exchange</span>
       <span className="footer-links">
         <a href={X_URL} target="_blank" rel="noreferrer" aria-label="HLO on X" title="HLO on X">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">

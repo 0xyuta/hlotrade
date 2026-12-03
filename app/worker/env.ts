@@ -13,7 +13,7 @@ export interface R2ObjectBodyLike {
   };
 }
 
-/** R2 bucket binding for published Solana checkpoints (`hlo-solana`). */
+/** R2 bucket binding for published Solana checkpoints & bets (`hlo-solana`). */
 export interface RegistryBucket {
   head(key: string): Promise<object | null>;
   get?(key: string): Promise<R2ObjectBodyLike | null>;
@@ -33,8 +33,12 @@ export interface Env {
   DEVNET_FAUCET_KEY?: string;
   /** Devnet test-USDC SPL mint address. */
   DEVNET_USDC_MINT?: string;
-  /** Optional Devnet RPC URL override; defaults to https://api.devnet.solana.com. */
+  /** Optional Devnet RPC URL override; falls back to https://api.devnet.solana.com. */
   DEVNET_RPC_URL?: string;
+  /** Devnet programs/bets address for Solana Actions v2 (Blinks) & OG meta fallback. */
+  DEVNET_BETS_PROGRAM_ID?: string;
+  /** Canonical public HTTPS origin (`https://app.hlotrade.xyz`). */
+  PUBLIC_ORIGIN?: string;
 }
 
 /** request.cf fields the country block reads (ISO 3166-1 country, ISO 3166-2 subdivision code without the country). */

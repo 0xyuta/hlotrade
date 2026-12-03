@@ -29,6 +29,10 @@ export function anchorDisc(name: string): Uint8Array {
   return sha256(utf8(`global:${name}`)).slice(0, 8);
 }
 
+export function anchorAccountDisc(name: string): Uint8Array {
+  return sha256(utf8(`account:${name}`)).slice(0, 8);
+}
+
 export function u64Le(v: bigint): Uint8Array {
   if (v < 0n || v > (1n << 64n) - 1n) throw new Error(`u64 out of range: ${v}`);
   const b = new Uint8Array(8);
@@ -36,10 +40,21 @@ export function u64Le(v: bigint): Uint8Array {
   return b;
 }
 
+export function i64Le(v: bigint): Uint8Array {
+  const b = new Uint8Array(8);
+  new DataView(b.buffer).setBigInt64(0, v, true);
+  return b;
+}
+
 export function u32Le(v: number): Uint8Array {
   const b = new Uint8Array(4);
   new DataView(b.buffer).setUint32(0, v, true);
   return b;
+}
+
+export function borshString(s: string): Uint8Array {
+  const bytes = utf8(s);
+  return concatBytes(u32Le(bytes.length), bytes);
 }
 
 export function concatBytes(...parts: Uint8Array[]): Uint8Array {
@@ -112,13 +127,17 @@ export interface GlobalConfigData {
   hloMint: Address;
   stakeVault: Address;
   rewardVault: Address;
-  launchTime: bigint;
+  epochLaunchTime: bigint;
+  epochSeconds: bigint;
+  eMax: bigint;
+  pMinMicroUsdc: bigint;
   hasSettled: boolean;
   paused: boolean;
-  latestMinute: bigint;
+  latestEpoch: bigint;
   latestSlot: bigint;
   latestRoot: Hash32;
   latestTotalEntitled: bigint;
+  cumulativeEmissionCap: bigint;
   totalClaimedGross: bigint;
   totalPaid: bigint;
   totalRefined: bigint;
@@ -128,6 +147,10 @@ export interface GlobalConfigData {
   undrippedRewards: bigint;
   rewardBalance: bigint;
   lastDripTs: bigint;
+  /** Backwards-compatible alias for epochLaunchTime. */
+  launchTime: bigint;
+  /** Backwards-compatible alias for latestEpoch. */
+  latestMinute: bigint;
 }
 
 export interface UserClaimData {
@@ -142,6 +165,7 @@ export interface UserStakeData {
   owed: bigint;
 }
 
+/** Decodes `programs/hlo::GlobalConfig` (Model A Smooth epoch layout). */
 export function decodeGlobalConfig(data: Uint8Array): GlobalConfigData {
   const v = new DataView(data.buffer, data.byteOffset, data.byteLength);
   let o = 8;
@@ -172,14 +196,18 @@ export function decodeGlobalConfig(data: Uint8Array): GlobalConfigData {
   const hloMint = pub();
   const stakeVault = pub();
   const rewardVault = pub();
-  const launchTime = i64();
+  const epochLaunchTime = i64();
+  const epochSeconds = i64();
+  const eMax = u64();
+  const pMinMicroUsdc = u64();
   const hasSettled = data[o++] === 1;
   const paused = data[o++] === 1;
-  const latestMinute = u64();
+  const latestEpoch = u64();
   const latestSlot = u64();
   const latestRoot = bytesToHex32(data.slice(o, o + 32));
   o += 32;
   const latestTotalEntitled = u64();
+  const cumulativeEmissionCap = u64();
   const totalClaimedGross = u64();
   const totalPaid = u64();
   const totalRefined = u64();
@@ -196,13 +224,17 @@ export function decodeGlobalConfig(data: Uint8Array): GlobalConfigData {
     hloMint,
     stakeVault,
     rewardVault,
-    launchTime,
+    epochLaunchTime,
+    epochSeconds,
+    eMax,
+    pMinMicroUsdc,
     hasSettled,
     paused,
-    latestMinute,
+    latestEpoch,
     latestSlot,
     latestRoot,
     latestTotalEntitled,
+    cumulativeEmissionCap,
     totalClaimedGross,
     totalPaid,
     totalRefined,
@@ -212,6 +244,8 @@ export function decodeGlobalConfig(data: Uint8Array): GlobalConfigData {
     undrippedRewards,
     rewardBalance,
     lastDripTs,
+    launchTime: epochLaunchTime,
+    latestMinute: latestEpoch,
   };
 }
 
