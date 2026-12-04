@@ -24,8 +24,21 @@ import { ShareCardPanel } from "./ShareCardPanel";
 
 const GROUP_CHIPS = [5, 10, 25, 50] as const;
 
-function currentStage(bet: BetView, nowSec: number): 0 | 1 | 2 | 3 {
-  if (bet.status === "settled" || bet.status === "refunded") return 3;
+export function currentStage(
+  bet: BetView,
+  nowSec: number,
+  opts?: { canWithdrawPayout?: boolean; viewerClaimed?: boolean },
+): 0 | 1 | 2 | 3 | 4 {
+  if (bet.status === "settled" || bet.status === "refunded") {
+    const relevantPositions = bet.positions.filter(
+      (p) => bet.status === "refunded" || p.side === bet.winningSide,
+    );
+    const allPositionsClaimed = relevantPositions.length > 0 && relevantPositions.every((p) => p.claimed);
+    const poolFullyPaid = bet.payoutPool > 0n && bet.totalPaidOut >= bet.payoutPool;
+    const paidOut =
+      !opts?.canWithdrawPayout && (poolFullyPaid || allPositionsClaimed || Boolean(opts?.viewerClaimed));
+    return paidOut ? 4 : 3;
+  }
   if (bet.status === "proposed" || bet.status === "disputed" || nowSec >= bet.expiryTime) return 2;
   if (bet.status === "locked" || (bet.yesTotal > 0n && bet.noTotal > 0n)) return 1;
   return 0;
@@ -71,7 +84,12 @@ export function BetDetailScreen({
   const [proposeSide, setProposeSide] = useState<"yes" | "no">("yes");
   const [proofLink, setProofLink] = useState("");
   const [busy, setBusy] = useState(false);
-  const [actionMsg, setActionMsg] = useState<{ kind: "ok" | "err"; text: string; sig?: string } | null>(null);
+  const [actionMsg, setActionMsg] = useState<{
+    kind: "ok" | "err";
+    text: string;
+    sig?: string;
+    joinedSide?: "yes" | "no";
+  } | null>(null);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -79,12 +97,12 @@ export function BetDetailScreen({
     return () => clearInterval(t);
   }, []);
 
-  async function runTx(label: string, fn: () => Promise<string>) {
+  async function runTx(label: string, fn: () => Promise<string>, joinedSide?: "yes" | "no") {
     setBusy(true);
     setActionMsg(null);
     try {
       const sig = await fn();
-      setActionMsg({ kind: "ok", text: label, sig });
+      setActionMsg({ kind: "ok", text: label, sig, joinedSide });
       await Promise.all([reload(), reloadBalance()]);
     } catch (e) {
       setActionMsg({ kind: "err", text: friendlySolanaError(e) });
@@ -141,7 +159,13 @@ export function BetDetailScreen({
   const lowBalance = Boolean(user && neededStake > 0n && balance < neededStake);
 
   const yesPct = bet.totalPot > 0n ? Number((bet.yesTotal * 100n) / bet.totalPot) : 50;
-  const stage = currentStage(bet, nowSec);
+  const canWithdrawPayout =
+    Boolean(myPosition && !myPosition.claimed) &&
+    (bet.status === "refunded" || (bet.status === "settled" && myPosition!.side === bet.winningSide));
+  const stage = currentStage(bet, nowSec, {
+    canWithdrawPayout,
+    viewerClaimed: Boolean(myPosition?.claimed),
+  });
   const statusPill = statusPillInfo(bet, nowSec);
 
   const shareUrl = betShareUrl(cfg.appOrigin, bet.betId);
@@ -188,10 +212,6 @@ export function BetDetailScreen({
       (isMultiParty && nowSec >= bet.expiryTime && (bet.status === "open" || bet.status === "locked" || bet.status === "proposed")));
 
   const refundEligible = bet.raw ? isBetRefundEligible(bet.raw, BigInt(nowSec)) : false;
-
-  const canWithdrawPayout =
-    Boolean(myPosition && !myPosition.claimed) &&
-    (bet.status === "refunded" || (bet.status === "settled" && myPosition!.side === bet.winningSide));
 
   const tweetText = encodeURIComponent(
     bet.status === "settled"
@@ -351,17 +371,21 @@ export function BetDetailScreen({
                   className={`btn wide ${oppSide === "yes" ? "btn-yes" : "btn-no"}`}
                   disabled={busy || lowBalance}
                   onClick={() =>
-                    void runTx(`You're in on ${oppSide.toUpperCase()}!`, async () => {
-                      const ix = await buildJoinBetIx({
-                        user: address(user),
-                        usdcMint: address(cfg.usdcMint),
-                        programId: address(cfg.betsProgramId),
-                        betId: bet.betId,
-                        side: oppSide === "yes" ? SIDE_YES : SIDE_NO,
-                        amount: bet.duelStake,
-                      });
-                      return sendIxs([ix], { computeUnits: BET_ACTION_CU });
-                    })
+                    void runTx(
+                      `You're in on ${oppSide.toUpperCase()}!`,
+                      async () => {
+                        const ix = await buildJoinBetIx({
+                          user: address(user),
+                          usdcMint: address(cfg.usdcMint),
+                          programId: address(cfg.betsProgramId),
+                          betId: bet.betId,
+                          side: oppSide === "yes" ? SIDE_YES : SIDE_NO,
+                          amount: bet.duelStake,
+                        });
+                        return sendIxs([ix], { computeUnits: BET_ACTION_CU });
+                      },
+                      oppSide,
+                    )
                   }
                 >
                   {busy ? "Locking in…" : `Back ${oppSide.toUpperCase()} (${fmtUsdChip(bet.duelStake)})`}
@@ -432,17 +456,21 @@ export function BetDetailScreen({
                 className={`btn wide ${groupSide === "yes" ? "btn-yes" : "btn-no"}`}
                 disabled={busy || groupMicro < 1_000_000n || lowBalance}
                 onClick={() =>
-                  void runTx(`Predicted ${groupSide.toUpperCase()} with ${fmtUsdChip(groupMicro)}!`, async () => {
-                    const ix = await buildJoinBetIx({
-                      user: address(user),
-                      usdcMint: address(cfg.usdcMint),
-                      programId: address(cfg.betsProgramId),
-                      betId: bet.betId,
-                      side: groupSide === "yes" ? SIDE_YES : SIDE_NO,
-                      amount: groupMicro,
-                    });
-                    return sendIxs([ix], { computeUnits: BET_ACTION_CU });
-                  })
+                  void runTx(
+                    `Predicted ${groupSide.toUpperCase()} with ${fmtUsdChip(groupMicro)}!`,
+                    async () => {
+                      const ix = await buildJoinBetIx({
+                        user: address(user),
+                        usdcMint: address(cfg.usdcMint),
+                        programId: address(cfg.betsProgramId),
+                        betId: bet.betId,
+                        side: groupSide === "yes" ? SIDE_YES : SIDE_NO,
+                        amount: groupMicro,
+                      });
+                      return sendIxs([ix], { computeUnits: BET_ACTION_CU });
+                    },
+                    groupSide,
+                  )
                 }
               >
                 {busy
@@ -788,16 +816,26 @@ export function BetDetailScreen({
             </p>
           )}
 
-        {actionMsg && (
-          <p className={actionMsg.kind === "ok" ? "success-box" : "error"} style={{ marginTop: 12, marginBottom: 0 }}>
-            {actionMsg.text}{" "}
-            {actionMsg.sig && (
-              <a href={solscanUrl(cfg.cluster, "tx", actionMsg.sig)} target="_blank" rel="noreferrer">
-                View receipt
-              </a>
-            )}
-          </p>
-        )}
+        {actionMsg && (() => {
+          const isFinished = bet.status === "settled" || bet.status === "refunded";
+          const displayText =
+            isFinished && actionMsg.kind === "ok" && actionMsg.joinedSide
+              ? `You backed ${actionMsg.joinedSide.toUpperCase()}`
+              : actionMsg.text;
+          return (
+            <p className={actionMsg.kind === "ok" ? "success-box" : "error"} style={{ marginTop: 12, marginBottom: 0 }}>
+              {displayText}
+              {actionMsg.sig && (
+                <>
+                  {" · "}
+                  <a href={solscanUrl(cfg.cluster, "tx", actionMsg.sig)} target="_blank" rel="noreferrer">
+                    View receipt
+                  </a>
+                </>
+              )}
+            </p>
+          );
+        })()}
       </section>
 
       {/* Shareable Challenge / Result PNG Receipt Card */}

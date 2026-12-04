@@ -18,7 +18,7 @@ import {
   type BetAccountData,
 } from "../src/solana/betsProgram";
 import { decodeBase64Bytes } from "../src/solana/hloProgram";
-import { BetDetailScreen } from "../src/ui/bets/BetDetailScreen";
+import { BetDetailScreen, currentStage } from "../src/ui/bets/BetDetailScreen";
 import { CreateBetModal } from "../src/ui/bets/CreateBetModal";
 import { SessionProvider } from "../src/wallet/session";
 import { SOLANA_MAX_TX_BYTES } from "../src/wallet/tx";
@@ -486,5 +486,31 @@ describe("Friend-and-Family CreateBetModal & BetDetailScreen UI", () => {
     expect(screen.getByText("Paid Out")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Send Link to Friend" })).toBeTruthy();
     expect(screen.getByText("On-Chain Proof & Details")).toBeTruthy();
+
+    // Settled & paid-out prediction marks Step 4 ("Paid Out") completed (stage === 4 -> checkmark)
+    const settledPaid = {
+      ...MOCK_BET_DETAIL,
+      status: "settled" as const,
+      statusCode: 4,
+      winningSide: "yes" as const,
+      feeCollected: 400_000n,
+      payoutPool: 19_600_000n,
+      totalPaidOut: 19_600_000n,
+      losersEarnHlo: true,
+      settledPriceTs: 0,
+      disputedAt: 0,
+      settledAt: 1_796_348_567,
+      positions: [
+        { user: CREATOR, side: "yes" as const, amount: 10_000_000n, claimed: true },
+        { user: FRIEND, side: "no" as const, amount: 10_000_000n, claimed: false },
+      ],
+    };
+    expect(currentStage(settledPaid, 1_796_348_600, { canWithdrawPayout: false, viewerClaimed: true })).toBe(4);
+    expect(
+      currentStage({ ...settledPaid, totalPaidOut: 0n, positions: [{ user: CREATOR, side: "yes" as const, amount: 10_000_000n, claimed: false }] }, 1_796_348_600, {
+        canWithdrawPayout: true,
+        viewerClaimed: false,
+      }),
+    ).toBe(3);
   });
 });

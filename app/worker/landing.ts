@@ -6,7 +6,7 @@ const LANDING_CSP = [
   "font-src https://fonts.gstatic.com",
   "img-src 'self' data: https://app.hlotrade.xyz",
   "script-src https://static.cloudflareinsights.com",
-  "connect-src https://cloudflareinsights.com",
+  "connect-src 'self' https://cloudflareinsights.com",
   "base-uri 'none'",
   "form-action 'none'",
   "frame-ancestors 'none'",

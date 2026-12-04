@@ -1,5 +1,6 @@
 # HLO on Solana — Social Predictions Powered by Phoenix Prices & Missed-Call Mining
 
+**Intro Site:** https://hlotrade.xyz  
 **Live Devnet App:** https://app.hlotrade.xyz  
 **Solana Actions (Blinks) Root:** https://app.hlotrade.xyz/actions.json  
 **Live R2 Rewards Feed:** https://app.hlotrade.xyz/rewards/devnet/latest.json  
@@ -19,7 +20,7 @@ HLO is a consumer-grade social prediction app on Solana where anyone creates a *
   - `programs/hlo/` — Native Anchor 0.32.1 / SPL Token program (`Model A Smooth`): 9-decimal 5,000,000-cap SPL mint, upgrade-authority-bound `initialize`, strict monotonic `settle_epoch_checkpoint` enforcing on-chain `E_bound = min(62.5 HLO, floor(0.50 × F / max(P, $0.05)))`, domain-separated SHA-256 Merkle `claim` (90% minted / 10% refining), `record_buyback` (90% permanent SPL burn expanding supply room / 10% 24-hour tail-drip staking), and no-lock `stake` / `unstake` / `claim_staking_rewards`.
   - `calc/` — Deterministic TypeScript engine (`@hlo/calc` v0.2.0): exact integer Model A Smooth bounds, missed-call per-prediction weighting (`w = floor(f × 10^9 × s_u / L)`), SHA-256 blockhash vault pops (`1 in 60` active epochs), and domain-separated SHA-256 Merkle trees verified 1:1 with Rust.
   - `ops/` — Decoupled Solana services: continuous 10s worker (`bet-worker.ts`) polling 115 live Phoenix Mark Prices (`@ellipsis-labs/rise`), auto-settling expired Mode A predictions, pushing payouts, publishing R2 JSON + fresh blockhash snapshots, and settling epochs 1-by-1; standalone hourly buyback cron (`cron-buyback.ts`) with dynamic-vault Raydium CPMM `swap_base_input` + strict `minOut` slippage protection.
-  - `app/` — Bright daylight light-mode consumer web app + Cloudflare Worker: Wallet Standard (Solflare / Phantom / Backpack), 3-step `New Prediction` wizard, `/predict/:id` friend landing page with 4-step tracker & collapsible `On-Chain Proof & Details` drawer, pure client-side HTML5 `<canvas>` 1200×675 Challenge & Result PNG card generator, Solana Actions v2 Blinks (`/actions.json`, `/api/actions/bet/:id`, dynamic OG/Twitter Card unfurling), lean `@solana/kit` program clients (zero `@coral-xyz/anchor` browser bundle), 1-click rate-limited Devnet `$1,000` play-dollar faucet, and daylight `Rewards` / `Explore` / `Tokenomics` / `Swap` screens.
+  - `app/` — Consumer web app + Cloudflare Worker (Light & Dark mode, plus the dark intro site at `https://hlotrade.xyz`): Wallet Standard (Solflare / Phantom / Backpack), 3-step `New Prediction` wizard with custom date/time picker, `/predict/:id` friend landing page with 4-step tracker & collapsible `On-Chain Proof & Details` drawer, pure client-side HTML5 `<canvas>` 1200×675 Challenge & Result PNG card generator, server-generated `1200×630` per-prediction Open Graph / X PNG cards, Solana Actions v2 Blinks (`/actions.json`, `/api/actions/bet/:id`), lean `@solana/kit` program clients (zero `@coral-xyz/anchor` browser bundle), 1-click rate-limited Devnet `$1,000` play-dollar faucet, and simplified `Rewards` / `Explore` / `About` / `Swap` screens.
 
 ---
 
@@ -35,7 +36,7 @@ HLO is a consumer-grade social prediction app on Solana where anyone creates a *
    - **#8 (Friend 1-on-1 Matchup, $10):** https://app.hlotrade.xyz/predict/8
    - **#9 (Friend Group Pool, $5+):** https://app.hlotrade.xyz/predict/9
 5. Click **Back NO ($25)** or **Predict YES / NO**, sign in Solflare, or click **+ New Prediction** to create your own 2-minute live price prediction across 115 Phoenix markets and download/copy your **1200×675 Challenge PNG Card**!
-6. Visit **Rewards** (SHA-256 Merkle claim + The Vault + no-lock Staking), **Explore** (live protocol stats, 6,250 × P hourly pool progress bar, recent epochs, and settled prediction receipts), **Tokenomics** (live on-chain supply/burn/stake counters), and **Swap HLO** (live Raydium Devnet CPMM `Devnet-USDC <-> HLO` at `~$0.05/HLO`).
+6. Visit **Rewards** (compact `The Vault` & `Swap HLO` tiles, SHA-256 Merkle claim, and no-lock Staking), **Explore** (live protocol stats, 6,250 × P hourly pool progress bar, recent epochs, `Protocol & buybacks`, and settled prediction receipts), **About** (`/about` chaptered guide with live on-chain supply/burn/stake counters), and **Swap HLO** (live Raydium Devnet CPMM `Devnet-USDC <-> HLO` at `~$0.05/HLO`).
 
 ---
 
@@ -107,6 +108,7 @@ Every core mechanic below was executed live on Solana Devnet with our continuous
 | **No-Lock `stake`** | Stakes `5.00 HLO` to earn 24-hour buyback drips | [5u6SXx9…HoyJTgNm](https://solscan.io/tx/5u6SXx9PHCdQDTyAN6QQzYmgBDyBBvfZBLeou1JFrm8U8G5Taue684nKbyZeE75sUyroz3c88fae76zhHoyJTgNm?cluster=devnet) |
 | **Decoupled Buyback Cron (`--sweep-now`)** | 10/90 split (`$0.17` treasury / `$1.53` buyback) -> Raydium CPMM (`30.43 HLO`) -> **`27.39 HLO` burned** + **`3.04 HLO`** to 24h staker drip | [25KtZSR…9x9rXwD](https://solscan.io/tx/25KtZSR5sHAmyJXHpoF5oVM4EJq78c3oVzCx5Lfbw7iJLTYYddDETffvnuQUzpUXTn1aiJdsoFytrpYVV9x9rXwD?cluster=devnet) · [p6MANyg…VEsENifD](https://solscan.io/tx/p6MANyg87HXqQh96FEX9oD1VhRWFnH7ztA5vVVhGuY7qB4jSD4nou3WNFGPhmL2pU2Jk94WKuu8p7ZHVEsENifD?cluster=devnet) · [3uVzgmi…dP6gpHsB](https://solscan.io/tx/3uVzgmiTnmxipXJTcv2DC3Z873iB66ZmqDSux9AuP8nT8CPZGADfB6rqZafFF77RQ6szWRCD17HhxZg3dP6gpHsB?cluster=devnet) |
 | **User Raydium CPMM Swap** | `$5.00 Devnet-USDC -> +98.17 HLO` on flipped-vault pool (`~$0.05/HLO`, strict `minOut`) | [2NHpeZa…mLK5f7Lss](https://solscan.io/tx/2NHpeZaimCFTtdKjzXmXpMXUbtx5CXdqtCtk67jdCKx43WPNztVoow2pHwhzehrF6zY516Zpc3zyxr3mLK5f7Lss?cluster=devnet) |
+| **Live Browser Matchup (#10) & Epoch #414** | `SOL below $70.55` (`$20` pot) settled at `$69.11` (`YES` wins `$19.60` + `0 HLO`; `$0.40` fee; missed caller mined `3.8977 HLO` + `0.3898 HLO` to vault) | [3GAGDDh…n3BseDvn](https://solscan.io/tx/3GAGDDhTmxe7DQ3PxDYuszLQpNnSWUVViquFumKddtuxwWD7XG2ZxCCqXjjwTfeK7PSbQ1dczmob5PY8n3BseDvn?cluster=devnet) · [2CGYeVM…nszzfxAU](https://solscan.io/tx/2CGYeVMmubtXd16aDuxz9ok4pCwcNAsY5xZsTd4answKZi99gxRcMy4NhW5WGSnVRhC5tm1Zmjxx8AednszzfxAU?cluster=devnet) · [5xsFgzm…EmWfFek](https://solscan.io/tx/5xsFgzmKALiD2xXDTWVRFJ43X5NPgPeTpZUQem4fnsgjYkYXdbymiKmvq8yEPmTwFt7KG1G5hirB39BtfEmWfFek?cluster=devnet) |
 
 ---
 

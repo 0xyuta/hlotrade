@@ -345,7 +345,7 @@ test("programs/bets full E2E: Mode A Price, Mode B Handshake/Dispute/2-of-3/Sile
         proposer: alice.address,
         betId: 1n,
         outcome: SIDE_YES,
-        proofUrl: "https://sol.hlotrade.xyz/proof/1",
+        proofUrl: "https://app.hlotrade.xyz/proof/1",
       }),
     ]);
     const bet1Proposed = await readBet(rpc, 1n);

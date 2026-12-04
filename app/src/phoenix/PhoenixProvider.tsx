@@ -26,8 +26,8 @@ export function PhoenixProvider({ children }: { children: ReactNode }) {
     clientRef.current = createPhoenixClient({
       apiUrl: cfg.phoenixApi,
       rpcUrl: cfg.solanaRpc,
-      ws: { connectMode: "eager", url: cfg.phoenixWs },
-      exchangeMetadata: { stream: true },
+      ws: { connectMode: "lazy", url: cfg.phoenixWs },
+      exchangeMetadata: { stream: false },
       flight: { builderAuthority: cfg.builder as never },
     });
   }
@@ -40,7 +40,26 @@ export function PhoenixProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let dead = false;
-    let stopMids: (() => void) | null = null;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+    const refreshMarkPrices = async () => {
+      try {
+        const res = await client.api.markets().getLatestMarketsStats();
+        if (dead) return;
+        const list = Array.isArray(res.markets) ? res.markets : Object.values(res.markets ?? {});
+        const next: Record<string, number> = {};
+        for (const item of list as Record<string, unknown>[]) {
+          const sym = typeof item.symbol === "string" ? item.symbol : "";
+          const px = toNum(item.mark_price ?? item.oracle_price, NaN);
+          if (sym && Number.isFinite(px) && px > 0) next[sym] = px;
+        }
+        if (Object.keys(next).length > 0) {
+          setMids((prev) => ({ ...prev, ...next }));
+        }
+      } catch {
+        // Non-fatal: keep last known mark prices until next 15s refresh
+      }
+    };
 
     const load = async () => {
       try {
@@ -90,32 +109,8 @@ export function PhoenixProvider({ children }: { children: ReactNode }) {
         setReady(true);
         setError(null);
 
-        // Stream live mids via Rise WS
-        const streams = client.streams;
-        if (streams && typeof streams.allMids === "function") {
-          let active = true;
-          stopMids = () => {
-            active = false;
-          };
-          void (async () => {
-            try {
-              for await (const msg of streams.allMids()) {
-                if (!active || dead) break;
-                const raw = ((msg as { mids?: Record<string, unknown> }).mids ?? msg) as Record<string, unknown>;
-                const next: Record<string, number> = {};
-                for (const [k, v] of Object.entries(raw)) {
-                  const n = toNum(v, NaN);
-                  if (Number.isFinite(n) && n > 0) next[k] = n;
-                }
-                if (Object.keys(next).length > 0) {
-                  setMids((prev) => ({ ...prev, ...next }));
-                }
-              }
-            } catch {
-              // WS auto-reconnects via client
-            }
-          })();
-        }
+        void refreshMarkPrices();
+        pollTimer = setInterval(() => void refreshMarkPrices(), 15_000);
       } catch (e) {
         if (!dead) setError(e instanceof Error ? e.message : "Could not load Phoenix markets.");
       }
@@ -124,7 +119,7 @@ export function PhoenixProvider({ children }: { children: ReactNode }) {
     void load();
     return () => {
       dead = true;
-      stopMids?.();
+      if (pollTimer) clearInterval(pollTimer);
     };
   }, [client]);
 
