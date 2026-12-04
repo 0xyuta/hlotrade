@@ -601,6 +601,7 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; text
 
 .choice-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .choice-card {
+  position: relative;
   appearance: none;
   text-align: left;
   display: flex;
@@ -611,10 +612,67 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; text
   border: 1.5px solid var(--line-2);
   background: var(--card);
   cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.14s ease, box-shadow 0.15s ease;
 }
 .choice-card:hover { border-color: var(--line-2); background: var(--card-2); }
-.choice-card.on { border-color: var(--brand-bright); background: var(--accent-surface); box-shadow: 0 0 0 2px rgba(10, 186, 181, 0.15); }
+.choice-card.on {
+  border: 2px solid var(--brand-bright);
+  background: var(--accent-surface);
+  box-shadow: 0 0 0 3px rgba(10, 186, 181, 0.18);
+}
+.choice-card-mode .choice-card-title { padding-right: 26px; }
+.choice-card-check {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #0ABAB5;
+  color: #FFFFFF;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 2px 6px rgba(10, 186, 181, 0.35);
+}
+.choice-card-inverted {
+  background: #0F172A;
+  border-color: #1E293B;
+  color: #FFFFFF;
+}
+.choice-card-inverted .choice-card-title { color: #FFFFFF; }
+.choice-card-inverted .choice-card-desc { color: #CBD5E1; }
+.choice-card-inverted:hover {
+  background: #162033;
+  border-color: #334155;
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.18);
+}
+.choice-card-inverted.on {
+  background: #0F172A;
+  border: 2px solid #0ABAB5;
+  box-shadow: 0 0 0 3px rgba(10, 186, 181, 0.28);
+}
+:root[data-theme="dark"] .choice-card-inverted {
+  background: #F8FAFC;
+  border-color: #E2E8F0;
+  color: #0F172A;
+}
+:root[data-theme="dark"] .choice-card-inverted .choice-card-title { color: #0F172A; }
+:root[data-theme="dark"] .choice-card-inverted .choice-card-desc { color: #475569; }
+:root[data-theme="dark"] .choice-card-inverted:hover {
+  background: #FFFFFF;
+  border-color: #CBD5E1;
+  transform: translateY(-1px);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.36);
+}
+:root[data-theme="dark"] .choice-card-inverted.on {
+  background: #FFFFFF;
+  border: 2px solid #0ABAB5;
+  box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.34);
+}
 
 .market-chip-grid {
   display: grid;

@@ -565,25 +565,37 @@ export function CreateBetModal({
           <div className="choice-grid">
             <button
               type="button"
-              className={`choice-card ${mode === "price" ? "on" : ""}`}
+              aria-pressed={mode === "price"}
+              className={`choice-card choice-card-mode ${mode === "price" ? "on" : ""}`}
               onClick={() => {
                 setMode("price");
                 setErr(null);
               }}
             >
-              <strong>Predict a Live Price</strong>
-              <span className="muted small">Crypto, US stocks, gold &amp; more. Auto-settled from live market prices.</span>
+              {mode === "price" && (
+                <span className="choice-card-check" aria-hidden="true">✓</span>
+              )}
+              <strong className="choice-card-title">Predict a Live Price</strong>
+              <span className="choice-card-desc muted small">
+                Crypto, US stocks, gold &amp; more. Auto-settled from live market prices.
+              </span>
             </button>
             <button
               type="button"
-              className={`choice-card ${mode === "referee" ? "on" : ""}`}
+              aria-pressed={mode === "referee"}
+              className={`choice-card choice-card-mode choice-card-inverted ${mode === "referee" ? "on" : ""}`}
               onClick={() => {
                 setMode("referee");
                 setErr(null);
               }}
             >
-              <strong>Predict Anything With Friends</strong>
-              <span className="muted small">Sports, fitness, group calls. Settled by handshake or a trusted referee.</span>
+              {mode === "referee" && (
+                <span className="choice-card-check" aria-hidden="true">✓</span>
+              )}
+              <strong className="choice-card-title">Predict Anything With Friends</strong>
+              <span className="choice-card-desc small">
+                Sports, fitness, group calls. Settled by handshake or a trusted referee.
+              </span>
             </button>
           </div>
 
